@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- 2026-11-29: Update the qs override to 6.17.1 for GHSA-6pq8-jhm2-2vcw.
+
 ## 2.17.1 — 2026-11-17
 
 An edit could return the caller's own upload as the result. On 2026-11-17 two thinking-mode
