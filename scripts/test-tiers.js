@@ -499,6 +499,57 @@ ok('/metrics renders the tier series (stable zero series when nothing happened)'
   assert.ok(body.includes('gpt_web_gateway_tier_fallbacks_total{from="pro",to="extended"} 1'), 'new pair too');
 });
 
+function switcherPage({ before = {}, after = before, pill, clickFails = false }) {
+  let clicked = false;
+  function button(label, attrs) {
+    return { textContent: label, getAttribute: (key) => (attrs || {})[key] ?? null,
+      getBoundingClientRect: () => ({ width: 10, height: 10 }) };
+  }
+  return {
+    evaluate: async (fn) => {
+      const state = clicked ? after : before;
+      global.document = { querySelectorAll: () => [button('Chat', state.chat), button('Work', state.work)] };
+      try { return fn(); } finally { delete global.document; }
+    },
+    getByRole: () => ({ first: () => ({ click: async () => {
+      if (clickFails) throw new Error('Chat segment not clickable');
+      clicked = true;
+    } }) }),
+    waitForTimeout: async () => {},
+    locator: () => ({ last: () => ({ innerText: async () => pill }) }),
+    clicked: () => clicked,
+  };
+}
+
+tests.push(okAsync('a version-prefixed Pro label in Chat does not fail composer preflight', async () => {
+  const p = switcherPage({ pill: '6 Pro' });
+  await _test.ensureChatMode(p);
+  assert.ok(p.clicked());
+}));
+
+tests.push(okAsync('the native pressed Chat segment wins over an ambiguous effort label', async () => {
+  const p = switcherPage({ before: { chat: { 'aria-pressed': 'true' }, work: { 'aria-current': 'false' } },
+    pill: '6 Pro' });
+  await _test.ensureChatMode(p);
+  assert.ok(!p.clicked());
+}));
+
+tests.push(okAsync('a Work segment that stays selected after the click fails closed', async () => {
+  const p = switcherPage({ before: { work: { 'aria-selected': 'true' } }, pill: 'Extra High' });
+  await assert.rejects(_test.ensureChatMode(p), { code: 'page_load_failed' });
+}));
+
+tests.push(okAsync('a bare version does not hide failure to click an unmarked Chat segment', async () => {
+  const p = switcherPage({ pill: '6 Pro', clickFails: true });
+  await assert.rejects(_test.ensureChatMode(p), { code: 'page_load_failed' });
+}));
+
+tests.push(okAsync('a Work model label protects the fallback when the segments are unmarked', async () => {
+  for (const pill of ['GPT-6.2 Sol Light', '5.6 Sol Очень высокий', '6 Light']) {
+    await assert.rejects(_test.ensureChatMode(switcherPage({ pill })), { code: 'page_load_failed' });
+  }
+}));
+
 (async () => {
   for (const t of tests) await t();
   console.log(`\n${passed} tier tests passed`);

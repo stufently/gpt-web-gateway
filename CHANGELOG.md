@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.17.2 — 2026-11-30
+
+### Fixed
+
+- Check the Chat/Work switcher again after selecting Chat. When the switcher does not expose
+  its selection, accept a bare version plus a known effort tier (for example, `6 Pro`) after
+  a successful click, while still rejecting Work model labels such as `GPT-6.2 Sol Light`.
+
 ### Security
 
 - 2026-11-29: Update the qs override to 6.17.1 for GHSA-6pq8-jhm2-2vcw.

@@ -1441,40 +1441,39 @@ async function composerPreflight(p) {
   await dismissModals(p);
 }
 
-// 2026-07 UI: a "Chat / Work" segmented switcher sits above the thread (labels are English
-// even in the RU UI). The Work surface is a different product: agentic task flows, its
-// composer defaults to the TOP effort tier and its pill renders "<model> <level>"
-// (e.g. "5.6 Sol Очень высокий"). The API must always drive the classic Chat surface —
-// force the Chat segment whenever Work is (or may be) active. Work is the DEFAULT tab on
-// the Pro account since 2026-07-10, so this runs on every preflight.
+// Work can use an agentic composer. Check the native Chat/Work switcher before typing.
+function readChatSwitcher() {
+  const norm = (s) => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const buttons = Array.from(document.querySelectorAll('button, [role="button"], [role="tab"]')).filter(visible);
+  const chat = buttons.find((b) => norm(b.innerText || b.textContent) === 'chat');
+  const work = buttons.find((b) => norm(b.innerText || b.textContent) === 'work');
+  if (!chat || !work) return { present: false };
+  const isActive = (el) =>
+    ['aria-selected', 'aria-checked', 'aria-pressed'].some((attr) => el.getAttribute(attr) === 'true') ||
+    ![null, '', 'false'].includes(el.getAttribute('aria-current')) ||
+    ['active', 'checked', 'on'].includes(el.getAttribute('data-state'));
+  return { present: true, chatActive: isActive(chat), workActive: isActive(work) };
+}
+
 async function ensureChatMode(p) {
   try {
-    const seg = await p.evaluate(() => {
-      const norm = (s) => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
-      const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      const btns = Array.from(document.querySelectorAll('button, [role="button"], [role="tab"]')).filter(vis);
-      const chat = btns.find((b) => norm(b.innerText || b.textContent) === 'chat');
-      const work = btns.find((b) => norm(b.innerText || b.textContent) === 'work');
-      if (!chat || !work) return { present: false };
-      const isActive = (el) =>
-        el.getAttribute('aria-selected') === 'true' ||
-        el.getAttribute('aria-checked') === 'true' ||
-        el.getAttribute('aria-current') != null ||
-        ['active', 'checked', 'on'].includes(el.getAttribute('data-state') || '');
-      return { present: true, chatActive: isActive(chat), workActive: isActive(work) };
-    });
+    const seg = await p.evaluate(readChatSwitcher);
     if (!seg || !seg.present) return;
     if (seg.chatActive && !seg.workActive) return;
     // Work active — or the active marker is unreadable. Clicking Chat is idempotent.
-    await p.getByRole('button', { name: /^chat$/i }).first().click({ timeout: 1200 }).catch(() => {});
+    const clicked = await p.getByRole('button', { name: /^chat$/i }).first()
+      .click({ timeout: 1200 }).then(() => true, () => false);
     await p.waitForTimeout(600).catch(() => {});
-    // Verify the switch actually landed on Chat: the Work composer pill carries a model
-    // prefix ("5.6 Sol Очень высокий"), the Chat pill is a plain level name. Staying on
-    // Work is NOT acceptable (wrong effort tier, agentic behavior) — fail the request
-    // fast and let the retry machinery run it on a recovered session.
+    const after = await p.evaluate(readChatSwitcher).catch(() => ({}));
+    if (after?.chatActive && !after.workActive) return;
     const pillNow = stripTierCaption(await p.locator(TIER_TRIGGER_VISIBLE_SEL).last().innerText({ timeout: 800 }).catch(() => ''));
-    const looksWork = PILL_MODEL_PREFIX.test((pillNow || '').trim());
-    console.log(`[ui-adapter] Chat/Work switcher: forced Chat (workActive=${seg.workActive}, pill now "${(pillNow || '').trim()}"${looksWork ? ' — STILL LOOKS LIKE WORK' : ''})`);
+    // Chat can prepend a bare version to a known tier ("6 Pro"). Keep the Work fallback
+    // for other model-prefixed labels when the switcher's selection is unavailable.
+    const bareVersionTier = /^\d[\d.]*\s+(.+)$/.exec(pillNow);
+    const chatTier = clicked && bareVersionTier && Object.values(LEVEL_MATCH).some((level) => level.test(bareVersionTier[1]));
+    const looksWork = after?.workActive || (PILL_MODEL_PREFIX.test(pillNow) && !chatTier);
+    console.log(`[ui-adapter] Chat/Work switcher: forced Chat (workActive=${Boolean(after?.workActive)}, pill now "${pillNow}"${looksWork ? ' — STILL LOOKS LIKE WORK' : ''})`);
     if (looksWork) {
       markSessionDegraded('still on Work surface after forced Chat switch', slotOf(p));
       const err = new Error('Could not switch composer from Work to Chat');
@@ -3390,9 +3389,9 @@ async function dismissModals(p) {
 // Plus shows three levels ("Instant 5.5" / «Средний» / «Высокий»), other plans show five
 // (+ «Очень высокий» / «Pro»). All variants have a model submenu ("GPT-5.6 Sol" default;
 // GPT-5.5 / GPT-5.4 (until Jul 23) / GPT-5.3 / o3 — we never touch it, account default is
-// used). The Chat-tab composer pill shows the PLAIN level name ("Instant", «Высокий»);
-// the Work-tab pill renders "<model> <level>" ("5.6 Sol Очень высокий") — see
-// PILL_MODEL_PREFIX and ensureChatMode. Every level the UI offers is now reachable:
+// used). Both surfaces can include a model or version in the effort label. The Work
+// surface has explicit model labels such as "GPT-6.2 Sol Light" — see ensureChatMode.
+// Every level the UI offers is now reachable:
 //   instant    → Instant
 //   standard   → Medium
 //   extended   → High
@@ -3424,7 +3423,7 @@ const LEVEL_MATCH = {
   veryhigh: /^(extra high|very high|очень высок[а-яёА-ЯЁ]*)( \d[\d.]*)?$/i,
   pro:      /^pro( расширенн[а-яёА-ЯЁ]*| extended)?( \d[\d.]*)?$/i,
 };
-// Work-tab pill (and possibly future Chat variants) prefixes the level with the model name:
+// The composer pill sometimes prefixes the level with the model name:
 // "5.6 Sol Очень высокий" / "GPT-5.6 Sol Very high". Strip it before level matching.
 const PILL_MODEL_PREFIX = /^(?:gpt-)?\d[\d.]*(?:\s+[a-z]+)?\s+/i;
 // Prefix list to CLICK a target level inside the open dropdown (menu items are English).
@@ -5208,6 +5207,7 @@ module.exports = {
     typeAndSubmit,
     appendAspectRatioHint,
     imageOutcomePredicate,
+    ensureChatMode,
     setThinkingMode,
     waitAndExtractImage,
     canvasExtractInPage,
