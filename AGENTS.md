@@ -1,4 +1,4 @@
-# CLAUDE.md
+# gpt-web-gateway
 
 ## Этот репозиторий ПУБЛИЧНЫЙ
 
