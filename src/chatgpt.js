@@ -2464,10 +2464,15 @@ function imageOutcomePredicate({ previousImageIds, previousLargeImages, previous
   // system…"): a rate limit, not "no progress". Keep the pattern in sync with
   // src/unusual-activity.js — this function runs in the page and cannot import it. The notice
   // must be new since submit and must not be the caller's own prompt (the last user turn).
-  const unusualRe = /detected unusual activity|unusual activity (coming )?from your (system|device|network|computer|account)|обнаружил[аи]? необычн\S* активност/i;
+  const unusualRe = /unusual activity (coming )?from your (system|device|network|computer)|обнаружил[аи]? необычн\S* активност/i;
   const userTurns = document.querySelectorAll('[data-message-author-role="user"], [data-content-search-unit-key$=":user"]');
-  const lastUserNorm = userTurns.length ? normApos(userTurns[userTurns.length - 1].innerText || '') : '';
-  if (unusualRe.test(tailNorm) && !unusualRe.test(prevTextLower) && !unusualRe.test(lastUserNorm)) return 'unusual';
+  const flatLines = (t) => t.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const lastUserLines = userTurns.length ? flatLines(normApos(userTurns[userTurns.length - 1].innerText || '')) : [];
+  // Line by line, like detectUnusualActivity: a prompt line must neither trigger the notice
+  // nor, by quoting it, hide a real one on its own line.
+  const unusualLine = flatLines(tailNorm)
+    .find((l) => unusualRe.test(l) && !prevTextLower.includes(l) && !lastUserLines.includes(l));
+  if (unusualLine) return 'unusual';
 
   const policyPatterns = [
     'copyright', 'real person', 'deepfake', 'against our policy', 'against our policies',
@@ -3286,10 +3291,18 @@ async function typeAndSubmit(p, text, preserveAttachments = false, onSubmitted =
   throwBackendPostFailure(capture, onSubmitted);
   if (capture?.postAccepted) submitted = true;
   if (!submitted) {
-    markSessionDegraded('prompt submit not confirmed in 12s', slotOf(p));
-    await saveDebugSnapshot(p, 'submit_unconfirmed').catch(() => {});
     // Broken composer often shows an error toast/banner — pass its text to the client.
     const uiError = await readUiErrorBanner(p);
+    // The anti-abuse notice can refuse the send itself: a throttle, not a broken session.
+    const unusual = detectUnusualActivity(uiError);
+    if (unusual) {
+      console.log(`[rate-limit] ChatGPT unusual-activity notice on submit: ${unusual.text}`);
+      await saveDebugSnapshot(p, 'unusual_activity').catch(() => {});
+      throwBackendPostFailure(capture, onSubmitted);
+      if (!capture?.postAccepted) throw unusualActivityError(unusual.text);
+    }
+    markSessionDegraded('prompt submit not confirmed in 12s', slotOf(p));
+    await saveDebugSnapshot(p, 'submit_unconfirmed').catch(() => {});
     if (uiError) console.log(`[submit] UI error banner: "${uiError}"`);
     const err = new Error('Prompt submit not confirmed (no new user turn, composer unchanged)');
     err.code = 'page_load_failed';

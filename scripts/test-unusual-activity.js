@@ -18,7 +18,9 @@ test('detects the notice, skips the prompt echo and a notice already on the page
   assert.ok(detectUnusualActivity('Our systems have detected unusual activity coming from your system. Please'));
   assert.ok(detectUnusualActivity('Наши системы обнаружили необычную активность с вашего устройства.'));
   assert.equal(detectUnusualActivity('an ordinary answer about activity'), null);
-  assert.equal(detectUnusualActivity(NOTICE, { prompt: `explain this: ${NOTICE}` }), null);
+  assert.equal(detectUnusualActivity(`hi\n${NOTICE}`, { prompt: `hi\n${NOTICE}` }), null, 'prompt echo');
+  assert.ok(detectUnusualActivity(`explain this: ${NOTICE}\n${NOTICE}`, { prompt: `explain this: ${NOTICE}` }),
+    'a quoting prompt does not hide a real notice');
   assert.equal(detectUnusualActivity(`old\n${NOTICE}`, { seen: `old\n${NOTICE}` }), null);
 });
 
@@ -55,6 +57,10 @@ test('image predicate reports a new notice as unusual', () => {
   'a notice from before submit is not this turn');
   assert.equal(withDocument({ bodyText: `history\nquote: ${NOTICE}`, userTurns: [{ innerText: `quote: ${NOTICE}` }] },
     () => _test.imageOutcomePredicate(PREV)), false, 'the caller\'s own prompt is not a notice');
+  assert.equal(withDocument({ bodyText: `history\nquote: ${NOTICE}\n${NOTICE}`, userTurns: [{ innerText: `quote: ${NOTICE}` }] },
+    () => _test.imageOutcomePredicate(PREV)), 'unusual', 'a quoting prompt does not hide a real notice on its own line');
+  assert.equal(withDocument({ bodyText: 'history\nThe log says it detected unusual activity on the server.' },
+    () => _test.imageOutcomePredicate(PREV)), false, 'ordinary text about unusual activity is not the notice');
 });
 
 test('image outcome unusual becomes a rate_limit error, not a timeout', async () => {
@@ -82,17 +88,24 @@ function request(port, body) {
   });
 }
 
-for (const stream of [false, true]) {
-  test(`${stream ? 'streaming' : 'JSON'} text turn showing the notice answers 429 + retry_after and keeps liveness`, async () => {
+const SCENARIOS = [
+  { name: 'JSON text turn', stream: false },
+  { name: 'streaming text turn', stream: true },
+  // The notice refuses the send itself: no user turn, no POST, only the banner.
+  { name: 'unconfirmed submit with the notice banner', stream: false, unconfirmed: true },
+];
+for (const { name, stream, unconfirmed } of SCENARIOS) {
+  test(`${name} showing the notice answers 429 + retry_after and keeps liveness`, async () => {
     const saved = { MAX_CONCURRENT_JOBS: process.env.MAX_CONCURRENT_JOBS, MIN_JOB_GAP_SEC: process.env.MIN_JOB_GAP_SEC,
       MIN_TURN_STAGGER_SEC: process.env.MIN_TURN_STAGGER_SEC };
     Object.assign(process.env, { MAX_CONCURRENT_JOBS: '1', MIN_JOB_GAP_SEC: '0', MIN_TURN_STAGGER_SEC: '0' });
     try {
       await fixture({}, async ({ chat, page, queue }) => {
-        const p = page();
+        const p = page(unconfirmed ? { unconfirmed: true } : {});
         const evaluate = p.evaluate.bind(p);
         p.evaluate = async (fn, arg) => {
-          if (p.sends && String(fn).includes('assistantCount: assistantMessages.length')) {
+          if (unconfirmed && p.sends && String(fn).includes('[role="alert"]')) return NOTICE;
+          if (!unconfirmed && p.sends && String(fn).includes('assistantCount: assistantMessages.length')) {
             return { assistantCount: 0, lastAssistantText: '', bodyTail: `hello\n${NOTICE}` };
           }
           return evaluate(fn, arg);
@@ -115,7 +128,8 @@ for (const stream of [false, true]) {
           assert.ok(Number.isFinite(body.error.retry_after) && body.error.retry_after > 0, res.text);
           assert.equal(res.headers['retry-after'], String(body.error.retry_after));
           assert.equal(body.should_retry, false);
-          assert.equal(p.sends, 1, 'the prompt is not resent');
+          assert.ok(p.sends >= 1);
+          if (!unconfirmed) assert.equal(p.sends, 1, 'the prompt is not resent');
           assert.equal(progress.snapshot().consecutive_infra_failures, 0, 'rate_limit resets the infra streak');
           assert.deepEqual(progress.liveness(), { alive: true, reason: 'ok' });
           assert.equal(chat.getSlot(0).pendingReset || null, null, 'no degraded-session reset for a throttle');
