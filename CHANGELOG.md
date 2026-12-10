@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.18.0 — 2026-12-10
+
 ### Changed
 
 - ChatGPT's anti-abuse notice ("Our systems have detected unusual activity coming from your
