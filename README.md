@@ -338,7 +338,7 @@ Every endpoint returns a uniform error shape:
 | `DEBUG_SNAPSHOTS` | Dump screenshot+HTML on other failures (`1`/`true`). Snapshots may contain prompts and history; stall snapshots are controlled separately | off |
 | `STALL_SNAPSHOTS` | Save screenshot+HTML before text rescue reload and on stall abort, independently of `DEBUG_SNAPSHOTS`. May contain prompts and history. `0` disables | `1` |
 | `STALL_SNAPSHOT_KEEP` | Maximum number of newest `text_rescue`/`text_stalled` snapshot pairs retained together in `DEBUG_SNAPSHOT_DIR` | `20` |
-| `DEBUG_SNAPSHOT_DIR` | Where to write debug snapshots | `/tmp/chatgpt-debug` |
+| `DEBUG_SNAPSHOT_DIR` | Where to write debug snapshots. The Helm chart sets it to the `persistence.debug` volume (`/app/debug`) so snapshots survive a pod restart | `/tmp/chatgpt-debug` |
 
 ## Deployment notes
 

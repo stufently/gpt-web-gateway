@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Changed
+
+- ChatGPT's anti-abuse notice ("Our systems have detected unusual activity coming from your
+  system…") is now a rate limit. Text and image turns stop as soon as it appears and answer
+  `429` with `Retry-After` / `error.retry_after` and `error_kind: "rate_limit"`, arming the
+  usual cooldown. Before, the turn waited out its budget and ended as a `504` timeout, the
+  text path marked the session degraded, and three such turns in a row failed
+  `/health/live`, so Kubernetes restarted a healthy pod over an upstream throttle.
+  `rate_limit` is not an infra failure, so liveness now stays green. Test:
+  `scripts/test-unusual-activity.js`.
+- Helm: debug snapshots get their own PVC (`persistence.debug`, 2Gi, mounted at
+  `/app/debug`, on by default) and the chart points `DEBUG_SNAPSHOT_DIR` at it, so stall
+  screenshots survive the restart that follows a bad session. An explicit
+  `env.DEBUG_SNAPSHOT_DIR` still wins.
+
 ## 2.17.2 — 2026-11-30
 
 ### Fixed

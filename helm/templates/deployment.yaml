@@ -48,11 +48,19 @@ spec:
             - name: {{ $key }}
               value: {{ $val | quote }}
             {{- end }}
+            {{- if and .Values.persistence.enabled (.Values.persistence.debug).enabled (not (hasKey .Values.env "DEBUG_SNAPSHOT_DIR")) }}
+            - name: DEBUG_SNAPSHOT_DIR
+              value: {{ .Values.persistence.debug.mountPath | default "/app/debug" | quote }}
+            {{- end }}
           volumeMounts:
             - name: images
               mountPath: /app/public/images
             - name: auth
               mountPath: /app/auth
+            {{- if and .Values.persistence.enabled (.Values.persistence.debug).enabled }}
+            - name: debug
+              mountPath: {{ .Values.persistence.debug.mountPath | default "/app/debug" }}
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           {{- with .Values.livenessProbe }}
@@ -78,3 +86,8 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- if and .Values.persistence.enabled (.Values.persistence.debug).enabled }}
+        - name: debug
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-debug
+        {{- end }}

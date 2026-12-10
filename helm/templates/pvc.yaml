@@ -26,4 +26,20 @@ spec:
   resources:
     requests:
       storage: 50Mi
+{{- if (.Values.persistence.debug).enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-debug
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.persistence.storageClass }}
+  storageClassName: {{ .Values.persistence.storageClass }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.debug.size | default "2Gi" }}
+{{- end }}
 {{- end }}

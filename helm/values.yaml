@@ -81,6 +81,15 @@ persistence:
   enabled: true
   size: 1Gi
   storageClass: ""
+  # Debug snapshots (stall / rescue screenshots + HTML, DEBUG_SNAPSHOTS dumps) on their own
+  # RWO volume, so the evidence of a bad night survives the pod restart that usually follows
+  # it. Not under /app/public/images: snapshots hold prompts and chat history and must never
+  # be served. The chart points DEBUG_SNAPSHOT_DIR here unless env sets it explicitly.
+  # Stall snapshots are capped by STALL_SNAPSHOT_KEEP (default 20 pairs).
+  debug:
+    enabled: true
+    size: 2Gi
+    mountPath: /app/debug
 
 ingress:
   host: gpt-web-gateway.example.com

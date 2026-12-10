@@ -18,6 +18,7 @@ const { trimConversationData } = require('./lib/conversation-trim');
 // Liveness heartbeat for /health/live — named `liveness` to avoid clashing with the
 // local `progress` indicator object inside waitAndExtractImage.
 const { progress: liveness } = require('./progress');
+const { detectUnusualActivity, unusualActivityError } = require('./unusual-activity');
 const fs = require('fs');
 const crypto = require('crypto');
 
@@ -2022,6 +2023,18 @@ async function waitAndExtractText(p, beforeState = { assistantCount: 0, lastAssi
         && lastBackendLen === 0
         && (!state.lastAssistantText || state.lastAssistantText === beforeState.lastAssistantText);
       if (noAnswerYet) {
+        // ChatGPT's anti-abuse notice in place of the answer: an upstream throttle, not a
+        // wedged page. Reported as rate_limit (429 + Retry-After) before the stall detector
+        // can call the session degraded — see src/unusual-activity.js.
+        const unusual = detectUnusualActivity(state.bodyTail || '', {
+          prompt: options.prompt,
+          seen: beforeState.bodyTail,
+        });
+        if (unusual) {
+          console.log(`[rate-limit] ChatGPT unusual-activity notice: ${unusual.text}`);
+          await saveDebugSnapshot(p, 'unusual_activity').catch(() => {});
+          throw unusualActivityError(unusual.text);
+        }
         const limit = detectTierLimit(state.bodyTail || '', options.thinkingMode, {
           prompt: options.prompt,
           seen: beforeState.bodyTail,
@@ -2341,7 +2354,7 @@ function canvasExtractInPage({ targetId, prevSrcs, echoSrcs = [], echoFingerprin
 }
 
 // Page-context predicate for waitForFunction. Returns one of:
-// 'success' | 'policy' | 'refused' | 'limit' | false (keep polling).
+// 'success' | 'policy' | 'refused' | 'limit' | 'unusual' | false (keep polling).
 // Lifted out so adaptive retry can reuse the exact same logic.
 function imageOutcomePredicate({ previousImageIds, previousLargeImages, previousTailText, echoSrcs = [], echoFingerprints = [], echoMaxDiff = 2 }) {
   const textRaw = document.body.innerText || '';
@@ -2446,6 +2459,15 @@ function imageOutcomePredicate({ previousImageIds, previousLargeImages, previous
   // Rate-limit banner is rendered as a system notice (not necessarily an assistant
   // turn) — keep the whole-body check.
   if (text.includes('reached your image creation limit') || text.includes('достигли лимита')) return 'limit';
+
+  // ChatGPT's anti-abuse notice ("Our systems have detected unusual activity coming from your
+  // system…"): a rate limit, not "no progress". Keep the pattern in sync with
+  // src/unusual-activity.js — this function runs in the page and cannot import it. The notice
+  // must be new since submit and must not be the caller's own prompt (the last user turn).
+  const unusualRe = /detected unusual activity|unusual activity (coming )?from your (system|device|network|computer|account)|обнаружил[аи]? необычн\S* активност/i;
+  const userTurns = document.querySelectorAll('[data-message-author-role="user"], [data-content-search-unit-key$=":user"]');
+  const lastUserNorm = userTurns.length ? normApos(userTurns[userTurns.length - 1].innerText || '') : '';
+  if (unusualRe.test(tailNorm) && !unusualRe.test(prevTextLower) && !unusualRe.test(lastUserNorm)) return 'unusual';
 
   const policyPatterns = [
     'copyright', 'real person', 'deepfake', 'against our policy', 'against our policies',
@@ -2693,6 +2715,13 @@ async function waitAndExtractImage(p, beforeState = { imageIds: [], largeImages:
 
   clearInterval(waitInterval);
   const result_type = await outcomeHandle.jsonValue();
+  if (result_type === 'unusual') {
+    const notice = await p.evaluate(() => (document.body.innerText || '').slice(-600)).catch(() => '');
+    const found = detectUnusualActivity(notice);
+    console.log(`[rate-limit] ChatGPT unusual-activity notice: ${found ? found.text : '(text not captured)'}`);
+    await saveDebugSnapshot(p, 'unusual_activity').catch(() => {});
+    throw unusualActivityError(found ? found.text : '');
+  }
   if (result_type !== 'success') {
     let limitText = '';
     if (result_type === 'limit') {
