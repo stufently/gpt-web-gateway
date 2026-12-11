@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- 2026-12-11: Override glob to 14.0.9 for GHSA-c6wh-w8c3-cv3g (the only copy came from
+  `rimraf@3` under the stealth plugin). The `brace-expansion` 1.1.21 override is dropped:
+  it only served glob 7's `minimatch@3`, and glob 14's `minimatch@11` already requires the
+  patched `brace-expansion@^5.0.12`. `rimraf@3` keeps working with glob 14 for plain paths
+  (the plugin's temp profile dir); only its async glob-pattern path would break, and the
+  plugin never passes a pattern.
+
 ## 2.18.0 — 2026-12-10
 
 ### Changed
