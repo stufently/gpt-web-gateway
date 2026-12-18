@@ -3451,6 +3451,7 @@ async function dismissModals(p) {
 // reports what is really active — the same soft-fail every other level already had.
 const {
   MODE_TO_LEVEL, LEVEL_TO_MODE, HIGH_EFFORT_MODES, LEVEL_ORDER, levelIndex, levelAtIndex,
+  pickSliderLabel, walkSliderToLevel, pillAgreesWithSlider,
   fallbackChainFor, LIMIT_HINT_RE, detectTierLimit, tierAvailability,
 } = require('./chatgpt-tiers');
 // Per-level matchers for the composer pill / menu item text. In the RU UI "Instant" stays
@@ -3559,8 +3560,21 @@ async function readSliderState(p) {
     const step = num(native ? el.step : el.getAttribute('aria-valuestep')) ?? 1;
     const value = num(native ? el.value : el.getAttribute('aria-valuenow'));
     const span = max - min;
+    // The position's NAME (2026-12: "6.2 Sol Medium") is rendered as a header in the popover,
+    // not on the thumb — aria-valuetext is empty. Collect the short text lines of the nearest
+    // ancestors that have any; the caller picks the first one that parses as a label.
+    const captionLines = [];
+    let node = el.parentElement;
+    for (let depth = 0; node && depth < 8 && captionLines.length < 12; depth++, node = node.parentElement) {
+      const lines = (node.innerText || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim())
+        .filter((l) => l && l.length <= 60);
+      if (lines.length) {
+        for (const l of lines) if (!captionLines.includes(l)) captionLines.push(l);
+        break;
+      }
+    }
     return {
-      native, min, max, step, value,
+      native, min, max, step, value, captionLines: captionLines.slice(0, 12),
       index: value === null || step <= 0 ? null : Math.round((value - min) / step),
       positions: step > 0 && span >= 0 ? Math.round(span / step) + 1 : 0,
       valueText: (el.getAttribute('aria-valuetext') || '').trim().slice(0, 120),
@@ -3918,6 +3932,49 @@ async function applyLevelViaEffortMenu(p, targetLevel) {
   };
 }
 
+// Slider by LABEL. Arrow keys only (see applyLevelViaSlider); after every key the header is
+// re-read, and the walk (src/chatgpt-tiers.js walkSliderToLevel) decides from what it says.
+async function applyLevelBySliderLabel(p, targetLevel, s) {
+  const thumb = p.locator('input[type="range"]:visible, [role="slider"]:visible').first();
+  await thumb.focus().catch(() => {});
+  const focused = await thumb.evaluate((el) => el === document.activeElement).catch(() => null);
+  if (focused === false) console.log('[ui-adapter] WARN: slider thumb did not take focus — arrow keys will not reach it');
+  let first = s;
+  const io = {
+    read: async () => {
+      const st = first || await readSliderState(p);
+      first = null;
+      if (!st || st.index === null) return null;
+      const parsed = pickSliderLabel(st.captionLines);
+      return { index: st.index, positions: st.positions, label: parsed ? parsed.label : null };
+    },
+    press: async (key) => {
+      await p.keyboard.press(key).catch(() => {});
+      await p.waitForTimeout(150).catch(() => {});
+    },
+  };
+  const r = await walkSliderToLevel(io, targetLevel);
+  console.log(`[ui-adapter] Intelligence slider by label: target=${targetLevel} → ${r.status}`
+    + ` at index=${r.index} "${r.label || ''}" (moves=${r.moves}${r.reason ? `, ${r.reason}` : ''})`
+    + ` track=${JSON.stringify(r.seen)}`);
+  const itemText = r.label || '';
+  if (r.status === 'selected') {
+    return {
+      handled: true,
+      result: { menuOpened: true, clicked: true, unsupported: false, disabled: false, itemText, quotaHint: LIMIT_HINT_RE.test(itemText) },
+    };
+  }
+  // 'not-offered' is backed by a full read of the track; 'inconclusive' is not evidence about
+  // the tier (same rule as the index path below).
+  return {
+    handled: true,
+    result: {
+      menuOpened: true, clicked: false, unsupported: r.status === 'not-offered', disabled: false,
+      itemText, quotaHint: false,
+    },
+  };
+}
+
 // Path 2 — the positional slider, for the collapsed popover. Driven by ARROW KEYS rather than
 // by dragging or by writing `.value`: keys work identically for a native `<input type=range>`
 // and an ARIA thumb, need no geometry, and go through React's own event path (assigning
@@ -3925,16 +3982,22 @@ async function applyLevelViaEffortMenu(p, targetLevel) {
 async function applyLevelViaSlider(p, targetLevel) {
   let s = await readSliderState(p);
   if (!s || s.index === null || s.positions < 2) return { handled: false };
-  // One tick per tier is the whole basis for addressing a tier by index. A longer track (a
-  // plain 0..100 range, say) is some other control, or the same one rescaled — either way the
-  // mapping is unknown, and guessing it would select a tier the caller never asked for. Refuse
-  // and log the geometry instead; the named path is primary anyway.
+
+  // Label path (2026-12 UI): the header names every position, so the tier is found by what the
+  // position SAYS, not by where it sits. Preferred whenever the current label is readable.
+  const current = pickSliderLabel(s.captionLines);
+  if (current) return applyLevelBySliderLabel(p, targetLevel, s);
+
+  // No readable label. One tick per tier is then the only basis for addressing a tier by index.
+  // A longer track is some other control, or the same one rescaled — the mapping is unknown,
+  // and guessing it would select a tier the caller never asked for. Refuse, and log the text
+  // around the thumb so the next redesign shows up in the log instead of just "skipping".
   if (s.positions > LEVEL_ORDER.length) {
     console.log(`[ui-adapter] Intelligence slider has ${s.positions} positions for ${LEVEL_ORDER.length} tiers`
-      + ` (min=${s.min} max=${s.max} step=${s.step}) — cannot map index to tier, skipping slider path`);
+      + ` (min=${s.min} max=${s.max} step=${s.step}) and no readable position label — cannot map index to tier,`
+      + ` skipping slider path. Caption lines: ${JSON.stringify(s.captionLines || [])}`);
     return { handled: false };
   }
-
   const targetIdx = levelIndex(targetLevel, s.positions);
   if (targetIdx === null) {
     // The track is shorter than this tier needs — a Plus account has no Extra High / Pro tick.
@@ -4097,7 +4160,10 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     effectiveMode = mode;
     targetLevel = MODE_TO_LEVEL[mode];
 
-    if (before.level === targetLevel) {
+    // Two slider positions can share an effort word ("6.2 Sol Medium" / "6.3 Astra Medium"),
+    // and the pill matcher sees only the effort — so the pill must also agree with the
+    // position the slider walk would pick, once the track is known.
+    if (before.level === targetLevel && pillAgreesWithSlider(before.pillText, targetLevel)) {
       clicked = true;              // already at target — nothing to do
       verified = true;
       after = before;
@@ -4112,7 +4178,7 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // Source of truth — what the composer pill shows AFTER our click.
     after = await readPill(p);
     console.log(`[ui-adapter] Intelligence pill after:  level=${after.level} text="${after.pillText}"`);
-    if (after.level === targetLevel) {
+    if (after.level === targetLevel && pillAgreesWithSlider(after.pillText, targetLevel)) {
       verified = true;
       // Proof the tier is back — clear any memo rather than sitting out the cooldown.
       tierAvailability.markAvailable(mode, { slotId: menuSlot.id });
@@ -5251,6 +5317,7 @@ module.exports = {
     imageOutcomePredicate,
     ensureChatMode,
     setThinkingMode,
+    applyLevelViaSlider,
     waitAndExtractImage,
     canvasExtractInPage,
     isUploadEcho,

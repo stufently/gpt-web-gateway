@@ -66,6 +66,194 @@ function levelAtIndex(index, positions = LEVEL_ORDER.length) {
 }
 
 // ---------------------------------------------------------------------------
+// Slider position LABELS (2026-12 UI)
+// ---------------------------------------------------------------------------
+// On 2026-12-14 the track grew to six positions and stopped being one model: the popover header
+// above the thumb now names model AND effort for the current position, and the positions are
+// (left to right, as captured live 2026-12-18):
+//
+//   0 "6.2 Sol Instant"   1 "6.2 Sol Medium"   2 "6.2 Sol High"
+//   3 "6.3 Astra Light"   4 "6.3 Astra Medium" 5 "6.3 Astra Pro"
+//
+// "Medium" appears TWICE and "Extra High" is gone, so an index can no longer be derived from
+// LEVEL_ORDER at all. A tier is found by READING the header at each position instead, and the
+// leftmost position whose effort word is the tier wins — "medium" is the 6.2 one, not the 6.3
+// one further right. `aria-valuetext` is empty on this widget, hence the header.
+
+// Effort word → internal level. Same vocabulary as the pill matchers in chatgpt.js (EN + RU);
+// words with no API mode ("light") parse fine and simply map to no level.
+const SLIDER_EFFORTS = [
+  ['veryhigh', /^(extra high|very high|очень высок[а-яё]*)$/i],
+  ['instant', /^(instant|мгновенн[а-яё]*)$/i],
+  ['medium', /^(medium|средн[а-яё]*)$/i],
+  ['high', /^(high|высокий)$/i],
+  ['pro', /^pro( расширенн[а-яё]*| extended)?$/i],
+  [null, /^(light|лёгк[а-яё]*|легк[а-яё]*)$/i],
+];
+// "<version> <model> <effort>" — "6.2 Sol Medium", "GPT-6.3 Astra Pro". The model token is
+// optional so a bare "6 Pro" still parses.
+const SLIDER_LABEL_RE = /^(?:gpt-)?(\d[\d.]*)\s+(.+)$/i;
+
+// Parse one header line. Returns { label, model, effort, level } or null when the line is not a
+// position label at all (null, not a guess: an unreadable label must never select a tier).
+function parseSliderLabel(text) {
+  const line = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!line || line.length > 60) return null;
+  const m = SLIDER_LABEL_RE.exec(line);
+  if (!m) return null;
+  // Try "<model> <effort>" first, then the whole tail as the effort ("6 Pro").
+  const words = m[2].split(' ');
+  const tries = words.length > 1 ? [[words[0], words.slice(1).join(' ')], [null, m[2]]] : [[null, m[2]]];
+  for (const [model, rest] of tries) {
+    const effort = rest.toLowerCase().trim();
+    const hit = SLIDER_EFFORTS.find(([, rx]) => rx.test(effort));
+    if (hit) {
+      return {
+        label: line,
+        model: `${m[1]}${model ? ` ${model.toLowerCase()}` : ''}`,
+        effort,
+        level: hit[0],
+      };
+    }
+  }
+  return null;
+}
+
+// First parseable label among candidate lines (the header block also holds e.g. "Consumes
+// usage faster" under Pro).
+function pickSliderLabel(lines) {
+  for (const l of lines || []) {
+    const parsed = parseSliderLabel(l);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+// Labels already seen per track length: index → label text. A position's label is only shown
+// while the thumb sits on it, so without this every request would sweep the whole track. It is
+// a cache, never the authority: every step re-reads the header and a disagreement drops it.
+const sliderMemo = new Map(); // positions -> Map(index -> label)
+
+function memoFor(positions) {
+  if (!sliderMemo.has(positions)) sliderMemo.set(positions, new Map());
+  return sliderMemo.get(positions);
+}
+
+// Leftmost index whose label is `level`, but only when every index left of it is known —
+// otherwise an unseen position further left could be the real answer. Returns
+// { index } | { absent: true } (all positions known, none matches) | null (not enough known).
+function resolveFromMemo(memo, positions, level) {
+  for (let i = 0; i < positions; i++) {
+    if (!memo.has(i)) return null;
+    const parsed = parseSliderLabel(memo.get(i));
+    if (parsed && parsed.level === level) return { index: i };
+  }
+  return { absent: true };
+}
+
+// Walk the slider to `level` by its labels. `io` is the page seam:
+//   io.read()       → { index, positions, label: string|null } | null
+//   io.press(key)   → 'ArrowLeft' | 'ArrowRight'
+// Result: { status: 'selected' | 'not-offered' | 'inconclusive', index, label, moves, seen }.
+//
+// - 'selected' only when the header at the final position READS as the level.
+// - 'not-offered' only when every position was read with a parseable label and none is the
+//   level; the thumb is put back where it started, so the turn does not silently run on
+//   whatever position the sweep ended on (the far right is Pro — "consumes usage faster").
+// - anything else (thumb refuses to move, a label that does not parse) is 'inconclusive'.
+async function walkSliderToLevel(io, level, { maxMoves } = {}) {
+  let s = await io.read();
+  if (!s || !Number.isInteger(s.index) || !(s.positions >= 2)) {
+    return { status: 'inconclusive', reason: 'no-slider', moves: 0, seen: [] };
+  }
+  const positions = s.positions;
+  const startIndex = s.index;
+  const memo = memoFor(positions);
+  const budget = Number.isFinite(maxMoves) ? maxMoves : positions * 4 + 4;
+  let moves = 0;
+  let unreadable = false;
+
+  const record = (st) => {
+    if (!st.label) { unreadable = true; return; }
+    const known = memo.get(st.index);
+    // The UI changed under us: everything we believed about the other positions is suspect.
+    if (known !== undefined && known !== st.label) memo.clear();
+    memo.set(st.index, st.label);
+  };
+  const isTarget = (st) => {
+    const parsed = st && parseSliderLabel(st.label);
+    return !!parsed && parsed.level === level;
+  };
+  // One step; returns false when the thumb did not move (end of track or refused).
+  const step = async (dir) => {
+    if (moves >= budget) return false;
+    await io.press(dir > 0 ? 'ArrowRight' : 'ArrowLeft');
+    moves++;
+    const next = await io.read();
+    if (!next || !Number.isInteger(next.index) || next.index === s.index) return false;
+    s = next;
+    record(s);
+    return true;
+  };
+  const moveTo = async (index) => {
+    while (s.index !== index) {
+      if (!await step(index > s.index ? 1 : -1)) return false;
+    }
+    return true;
+  };
+  const result = (status, extra = {}) => ({
+    status, index: s.index, label: s.label || null, moves,
+    seen: Array.from({ length: positions }, (_, i) => memo.get(i) || null), ...extra,
+  });
+  const giveUp = async (status, reason) => {
+    await moveTo(startIndex);
+    return result(status, { reason, restored: s.index === startIndex });
+  };
+
+  record(s);
+
+  // Fast path: the cache knows where the level is (or that it is not on this track).
+  const known = resolveFromMemo(memo, positions, level);
+  if (known && known.absent && !unreadable) return result('not-offered', { reason: 'memo' });
+  if (known && Number.isInteger(known.index)) {
+    if (s.index === known.index && isTarget(s)) return result('selected');
+    if (await moveTo(known.index) && isTarget(s)) return result('selected');
+    // The cache lied or the thumb stuck — fall through to a full sweep with a clean slate.
+    memo.clear();
+    record(s);
+  }
+
+  // Full sweep: to the left end, then right until the first matching label.
+  while (await step(-1)) { /* walk left, recording labels */ }
+  if (s.index !== 0) return giveUp('inconclusive', 'stuck-left');
+  if (isTarget(s)) return result('selected');
+  while (await step(1)) {
+    if (isTarget(s)) return result('selected');
+  }
+  if (s.index !== positions - 1) return giveUp('inconclusive', 'stuck-right');
+  if (unreadable) return giveUp('inconclusive', 'unreadable-label');
+  return giveUp('not-offered', 'sweep');
+}
+
+// Does the pill text agree with the position the slider would pick for `level`? Two positions
+// can share an effort word ("6.2 Sol Medium" / "6.3 Astra Medium") and the pill matcher only
+// sees the effort, so without this an account left on the 6.3 Medium would count as already
+// on `standard`. With no complete knowledge of the track there is nothing to contradict the
+// pill, so it agrees.
+function pillAgreesWithSlider(pillText, level) {
+  const pill = parseSliderLabel(pillText);
+  if (!pill || pill.level !== level) return true;
+  for (const [positions, memo] of sliderMemo) {
+    const hit = resolveFromMemo(memo, positions, level);
+    if (hit && Number.isInteger(hit.index)) {
+      const want = parseSliderLabel(memo.get(hit.index));
+      if (want && want.model !== pill.model) return false;
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Automatic downgrade when a tier is not actually available
 // ---------------------------------------------------------------------------
 // Pro has its own quota and it runs out. Before this, a `pro` request that the account
@@ -285,6 +473,11 @@ module.exports = {
   LEVEL_ORDER,
   levelIndex,
   levelAtIndex,
+  parseSliderLabel,
+  pickSliderLabel,
+  walkSliderToLevel,
+  pillAgreesWithSlider,
+  _resetSliderMemo: () => sliderMemo.clear(),
   DEFAULT_TIER_FALLBACKS,
   fallbackFor,
   fallbackChainFor,

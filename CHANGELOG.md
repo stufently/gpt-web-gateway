@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Fixed
+
+- 2026-12-18: Intelligence tiers are selected by the slider's position LABEL, not its index.
+  On 2026-12-14 the track grew to six positions spanning two models ("6.2 Sol Instant /
+  Medium / High", "6.3 Astra Light / Medium / Pro"). The adapter refused any track longer
+  than its five tiers, so every tier switch failed: requests ran on whatever the pill showed
+  (High) with `thinking_verified: false`, and two in a row marked the session degraded and
+  forced page/browser resets. The adapter now reads the header above the thumb after each
+  arrow key and stops at the leftmost position whose effort matches (`standard` is
+  "6.2 Sol Medium", not the 6.3 one); the learned map makes later switches direct and is
+  dropped as soon as a header disagrees. `extra_high` has no position on this track and is
+  reported as unsupported after a full read, with the thumb put back where it started. A pill
+  reading "6.3 Astra Medium" no longer counts as already on `standard`. Tracks without
+  readable labels keep the old index mapping (five positions or fewer only). Tests:
+  `scripts/test-slider-labels.js`.
+
 ### Security
 
 - 2026-12-11: Override glob to 14.0.9 for GHSA-c6wh-w8c3-cv3g (the only copy came from
