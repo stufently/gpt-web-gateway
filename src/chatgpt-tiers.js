@@ -132,11 +132,25 @@ function pickSliderLabel(lines) {
 // Labels already seen per track length: index → label text. A position's label is only shown
 // while the thumb sits on it, so without this every request would sweep the whole track. It is
 // a cache, never the authority: every step re-reads the header and a disagreement drops it.
-const sliderMemo = new Map(); // positions -> Map(index -> label)
+//
+// It also EXPIRES (Codex review): "this tier is not on the track" answered from the map would
+// otherwise hold forever, and the map only re-checks positions the thumb actually passes. After
+// SLIDER_MEMO_TTL_MS the next walk re-reads the whole track.
+const SLIDER_MEMO_TTL_MS = 10 * 60 * 1000;
+const sliderMemo = new Map(); // positions -> { at, map: Map(index -> label) }
 
-function memoFor(positions) {
-  if (!sliderMemo.has(positions)) sliderMemo.set(positions, new Map());
-  return sliderMemo.get(positions);
+function memoFor(positions, now = Date.now()) {
+  const entry = sliderMemo.get(positions);
+  if (entry && now - entry.at <= SLIDER_MEMO_TTL_MS) return entry.map;
+  const fresh = { at: now, map: new Map() };
+  sliderMemo.set(positions, fresh);
+  return fresh.map;
+}
+
+function liveMemos(now = Date.now()) {
+  return [...sliderMemo.entries()]
+    .filter(([, e]) => now - e.at <= SLIDER_MEMO_TTL_MS)
+    .map(([positions, e]) => [positions, e.map]);
 }
 
 // Leftmost index whose label is `level`, but only when every index left of it is known —
@@ -161,14 +175,14 @@ function resolveFromMemo(memo, positions, level) {
 //   level; the thumb is put back where it started, so the turn does not silently run on
 //   whatever position the sweep ended on (the far right is Pro — "consumes usage faster").
 // - anything else (thumb refuses to move, a label that does not parse) is 'inconclusive'.
-async function walkSliderToLevel(io, level, { maxMoves } = {}) {
+async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {}) {
   let s = await io.read();
   if (!s || !Number.isInteger(s.index) || !(s.positions >= 2)) {
     return { status: 'inconclusive', reason: 'no-slider', moves: 0, seen: [] };
   }
   const positions = s.positions;
   const startIndex = s.index;
-  const memo = memoFor(positions);
+  const memo = memoFor(positions, now);
   const budget = Number.isFinite(maxMoves) ? maxMoves : positions * 4 + 4;
   let moves = 0;
   let unreadable = false;
@@ -205,9 +219,13 @@ async function walkSliderToLevel(io, level, { maxMoves } = {}) {
     status, index: s.index, label: s.label || null, moves,
     seen: Array.from({ length: positions }, (_, i) => memo.get(i) || null), ...extra,
   });
+  // A walk that cannot put the thumb back is never 'not-offered': the turn would run on
+  // whatever position it stopped at (possibly Pro) while the caller sees a clean "unsupported".
   const giveUp = async (status, reason) => {
     await moveTo(startIndex);
-    return result(status, { reason, restored: s.index === startIndex });
+    const restored = s.index === startIndex;
+    if (!restored) return result('inconclusive', { reason: `${reason}+not-restored`, restored });
+    return result(status, { reason, restored });
   };
 
   record(s);
@@ -223,12 +241,18 @@ async function walkSliderToLevel(io, level, { maxMoves } = {}) {
     record(s);
   }
 
-  // Full sweep: to the left end, then right until the first matching label.
+  // Full sweep: to the left end, then right until the first matching label. "First" only counts
+  // when every position left of it was READ: an unreadable "6.2 Sol Medium" must not let the
+  // walk settle on "6.3 Astra Medium" and report it verified (Codex review).
   while (await step(-1)) { /* walk left, recording labels */ }
   if (s.index !== 0) return giveUp('inconclusive', 'stuck-left');
+  unreadable = !s.label;
   if (isTarget(s)) return result('selected');
   while (await step(1)) {
-    if (isTarget(s)) return result('selected');
+    if (isTarget(s)) {
+      if (unreadable) return giveUp('inconclusive', 'unreadable-before-match');
+      return result('selected');
+    }
   }
   if (s.index !== positions - 1) return giveUp('inconclusive', 'stuck-right');
   if (unreadable) return giveUp('inconclusive', 'unreadable-label');
@@ -240,17 +264,23 @@ async function walkSliderToLevel(io, level, { maxMoves } = {}) {
 // sees the effort, so without this an account left on the 6.3 Medium would count as already
 // on `standard`. With no complete knowledge of the track there is nothing to contradict the
 // pill, so it agrees.
-function pillAgreesWithSlider(pillText, level) {
+//
+// `strict` decides what "nothing known yet" means. The "already on this tier, skip the menu"
+// shortcut is strict: right after a restart an account left on the 6.3 Medium would otherwise be
+// accepted as `standard` without ever opening the slider (Codex review) — one walk then teaches
+// the map. Verification AFTER a walk is lenient: the walk itself just read the header, and the
+// legacy index path has no labels to compare against.
+function pillAgreesWithSlider(pillText, level, { strict = false, now = Date.now() } = {}) {
   const pill = parseSliderLabel(pillText);
-  if (!pill || pill.level !== level) return true;
-  for (const [positions, memo] of sliderMemo) {
+  if (!pill || pill.level !== level) return true;   // plain "medium": nothing to disambiguate
+  for (const [positions, memo] of liveMemos(now)) {
     const hit = resolveFromMemo(memo, positions, level);
     if (hit && Number.isInteger(hit.index)) {
       const want = parseSliderLabel(memo.get(hit.index));
-      if (want && want.model !== pill.model) return false;
+      return !!want && want.model === pill.model;
     }
   }
-  return true;
+  return !strict;
 }
 
 // ---------------------------------------------------------------------------

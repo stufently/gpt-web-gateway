@@ -29,7 +29,7 @@ const TRACK_2026_12 = [
 
 // A page double for the slider path. `evaluate` answers readSliderState() (the only evaluate the
 // slider path makes on success); keys move a thumb clamped to the track like the real widget.
-function sliderPage(labels, start, { stuck = false, captions = true } = {}) {
+function sliderPage(labels, start, { stuck = false, captions = true, leftLockedAt = null } = {}) {
   let index = start;
   const presses = [];
   const state = () => ({
@@ -47,8 +47,9 @@ function sliderPage(labels, start, { stuck = false, captions = true } = {}) {
       press: async (k) => {
         presses.push(k);
         if (stuck) return;
+        if (index === leftLockedAt) leftLockedAt = 'locked';
         if (k === 'ArrowRight' && index < labels.length - 1) index++;
-        if (k === 'ArrowLeft' && index > 0) index--;
+        if (k === 'ArrowLeft' && index > 0 && leftLockedAt !== 'locked') index--;
       },
     },
     locator: () => ({ first: () => ({ focus: async () => {}, evaluate: async () => true }) }),
@@ -219,6 +220,36 @@ t('walker: move budget bounds the walk', async () => {
   assert.ok(io.page.presses.length <= 3);
 });
 
+t('walker: a thumb that cannot be put back is inconclusive, never "not-offered"', async () => {
+  // ArrowLeft stops working once the sweep has reached the far right (6.3 Astra Pro).
+  const io = sliderIo(TRACK_2026_12, 2, { leftLockedAt: 5 });
+  const r = await walkSliderToLevel(io, 'veryhigh');
+  assert.strictEqual(r.status, 'inconclusive');
+  assert.match(r.reason, /not-restored/);
+  assert.strictEqual(r.restored, false);
+});
+
+t('walker: an unreadable position left of a match blocks the match', async () => {
+  const labels = [...TRACK_2026_12];
+  labels[1] = '6.2 Sol ???';
+  const io = sliderIo(labels, 2);
+  const r = await walkSliderToLevel(io, 'medium');
+  // Must not settle on "6.3 Astra Medium" just because "6.2 Sol Medium" did not parse.
+  assert.strictEqual(r.status, 'inconclusive');
+  assert.strictEqual(io.page.index, 2);
+});
+
+t('walker: the learned map expires and the track is read again', async () => {
+  await walkSliderToLevel(sliderIo(TRACK_2026_12, 2), 'veryhigh', { now: 0 });
+  const fresh = sliderIo(TRACK_2026_12, 2);
+  assert.strictEqual((await walkSliderToLevel(fresh, 'veryhigh', { now: 60_000 })).reason, 'memo');
+  assert.deepStrictEqual(fresh.page.presses, []);
+  const stale = sliderIo(TRACK_2026_12, 2);
+  const r = await walkSliderToLevel(stale, 'veryhigh', { now: 11 * 60_000 });
+  assert.strictEqual(r.reason, 'sweep');
+  assert.ok(stale.page.presses.length > 0);
+});
+
 // ---------------------------------------------------------------------------
 // Pill vs. slider: two positions share an effort word
 // ---------------------------------------------------------------------------
@@ -226,6 +257,9 @@ t('walker: move budget bounds the walk', async () => {
 t('pill "6.3 Astra Medium" is not "standard" once the track is known', async () => {
   // Nothing known yet: nothing contradicts the pill.
   assert.strictEqual(pillAgreesWithSlider('6.3 astra medium', 'medium'), true);
+  // ...but the "already there, skip the menu" shortcut is strict about it.
+  assert.strictEqual(pillAgreesWithSlider('6.3 astra medium', 'medium', { strict: true }), false);
+  assert.strictEqual(pillAgreesWithSlider('medium', 'medium', { strict: true }), true);
   await walkSliderToLevel(sliderIo(TRACK_2026_12, 0), 'veryhigh'); // full sweep learns the track
   assert.strictEqual(pillAgreesWithSlider('6.3 astra medium', 'medium'), false);
   assert.strictEqual(pillAgreesWithSlider('6.2 sol medium', 'medium'), true);
@@ -249,6 +283,36 @@ t('setThinkingMode does not accept "6.3 Astra Medium" as already on standard', a
   });
   assert.deepStrictEqual(calls, ['medium']);
   assert.strictEqual(r.verified, true);
+});
+
+t('after a restart, a pill on "6.3 Astra Medium" is not taken as standard without a walk', async () => {
+  const calls = [];
+  await _test.setThinkingMode({}, 'standard', {
+    env: {},
+    settle: async () => {},
+    readPill: async () => ({ level: 'medium', pillText: calls.length ? '6.2 sol medium' : '6.3 astra medium' }),
+    applyLevel: async (_p, level) => { calls.push(level); return { menuOpened: true, clicked: true, unsupported: false, disabled: false }; },
+    markDegraded: () => {},
+  });
+  assert.deepStrictEqual(calls, ['medium']);
+});
+
+t('Pro unavailable and no Extra High on the track: no session degradation', async () => {
+  _test.resetMenuFailures();
+  const degraded = [];
+  const NOT_OFFERED = { menuOpened: true, clicked: false, unsupported: true, disabled: false, itemText: '', quotaHint: false };
+  for (let i = 0; i < 3; i++) {
+    const r = await _test.setThinkingMode({}, 'pro', {
+      env: { TIER_UNAVAILABLE_COOLDOWN_SEC: '0' },
+      settle: async () => {},
+      readPill: async () => ({ level: 'high', pillText: '6.2 sol high' }),
+      applyLevel: async () => NOT_OFFERED,
+      markDegraded: (reason) => degraded.push(reason),
+    });
+    assert.strictEqual(r.verified, false);
+  }
+  assert.deepStrictEqual(degraded, []);
+  assert.strictEqual(_test.menuFailures(), 0);
 });
 
 (async () => {

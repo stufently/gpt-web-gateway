@@ -3563,15 +3563,19 @@ async function readSliderState(p) {
     // The position's NAME (2026-12: "6.2 Sol Medium") is rendered as a header in the popover,
     // not on the thumb — aria-valuetext is empty. Collect the short text lines of the nearest
     // ancestors that have any; the caller picks the first one that parses as a label.
+    // Scoped to the popover that holds the slider, so page text (the conversation) can never be
+    // collected; without a recognisable popover root the walk stays within four levels.
+    const root = el.closest('[data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], div.popover');
     const captionLines = [];
     let node = el.parentElement;
-    for (let depth = 0; node && depth < 8 && captionLines.length < 12; depth++, node = node.parentElement) {
+    for (let depth = 0; node && depth < (root ? 12 : 4) && captionLines.length < 12; depth++, node = node.parentElement) {
       const lines = (node.innerText || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim())
         .filter((l) => l && l.length <= 60);
       if (lines.length) {
         for (const l of lines) if (!captionLines.includes(l)) captionLines.push(l);
         break;
       }
+      if (node === root) break;
     }
     return {
       native, min, max, step, value, captionLines: captionLines.slice(0, 12),
@@ -3995,7 +3999,8 @@ async function applyLevelViaSlider(p, targetLevel) {
   if (s.positions > LEVEL_ORDER.length) {
     console.log(`[ui-adapter] Intelligence slider has ${s.positions} positions for ${LEVEL_ORDER.length} tiers`
       + ` (min=${s.min} max=${s.max} step=${s.step}) and no readable position label — cannot map index to tier,`
-      + ` skipping slider path. Caption lines: ${JSON.stringify(s.captionLines || [])}`);
+      + ` skipping slider path. Label-like caption lines: ${JSON.stringify((s.captionLines || []).filter((l) => /^(?:gpt-)?\d/i.test(l)))}`
+      + ` (of ${(s.captionLines || []).length})`);
     return { handled: false };
   }
   const targetIdx = levelIndex(targetLevel, s.positions);
@@ -4151,6 +4156,10 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
   let verified = false;
   let unsupportedTier = false;       // requested tier is not selectable for this account
   let adapterFailure = false;        // menu never opened — our problem, not the tier's
+  // Every tier in the chain was explicitly unavailable (disabled / not on the track). Since the
+  // 2026-12 track has no Extra High, Pro out of quota ends exactly like this — and that is the
+  // account's state, not a broken adapter (Codex review).
+  let everyHopUnavailable = true;
   let after = before;
   // Why we left the requested tier. 'cooldown' when a previous request already found out.
   let fallbackReason = attempts[0] === chain[0] ? null : `cooldown:${cooledDownReason || 'unavailable'}`;
@@ -4163,7 +4172,7 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // Two slider positions can share an effort word ("6.2 Sol Medium" / "6.3 Astra Medium"),
     // and the pill matcher sees only the effort — so the pill must also agree with the
     // position the slider walk would pick, once the track is known.
-    if (before.level === targetLevel && pillAgreesWithSlider(before.pillText, targetLevel)) {
+    if (before.level === targetLevel && pillAgreesWithSlider(before.pillText, targetLevel, { strict: true })) {
       clicked = true;              // already at target — nothing to do
       verified = true;
       after = before;
@@ -4199,6 +4208,7 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
         ? 'not-offered'
         : 'click-not-applied';
     if (mode === requestedMode) unsupportedTier = attempt.unsupported || attempt.disabled;
+    if (!(attempt.unsupported || attempt.disabled)) everyHopUnavailable = false;
     const isLast = i === attempts.length - 1;
     console.log(
       `[ui-adapter] "${mode}" not applied (${reason})` +
@@ -4220,7 +4230,7 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
   const fellBack = effectiveMode !== requestedMode;
   if (verified) {
     menuSlot.menuFailures = 0;
-  } else if (unsupportedTier && !fellBack) {
+  } else if ((unsupportedTier && !fellBack) || (everyHopUnavailable && !adapterFailure)) {
     // A tier this account cannot select is a caller problem, not a broken adapter. Reset the
     // streak so a run of such requests can never tear the session down.
     menuSlot.menuFailures = 0;
