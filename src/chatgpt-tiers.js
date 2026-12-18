@@ -121,10 +121,16 @@ function parseSliderLabel(text) {
 }
 
 // First parseable label among candidate lines (the header block also holds e.g. "Consumes
-// usage faster" under Pro).
+// usage faster" under Pro). Model and effort may also be rendered as separate block elements,
+// i.e. separate innerText lines ("6.2 Sol" / "High"), so adjacent pairs are tried as well.
 function pickSliderLabel(lines) {
-  for (const l of lines || []) {
+  const list = (lines || []).map((l) => String(l || ''));
+  for (const l of list) {
     const parsed = parseSliderLabel(l);
+    if (parsed) return parsed;
+  }
+  for (let i = 0; i + 1 < list.length; i++) {
+    const parsed = parseSliderLabel(`${list[i]} ${list[i + 1]}`);
     if (parsed) return parsed;
   }
   return null;

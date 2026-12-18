@@ -119,6 +119,9 @@ t('non-labels do not parse (an unreadable label must never pick a tier)', () => 
   }
   assert.strictEqual(pickSliderLabel(['Consumes usage faster', '6.3 Astra Pro']).level, 'pro');
   assert.strictEqual(pickSliderLabel([]), null);
+  // Model and effort in separate block elements → separate innerText lines.
+  assert.strictEqual(pickSliderLabel(['6.2 Sol', 'High']).label, '6.2 Sol High');
+  assert.strictEqual(pickSliderLabel(['6.3 Astra', 'Pro', 'Consumes usage faster']).level, 'pro');
 });
 
 // ---------------------------------------------------------------------------
