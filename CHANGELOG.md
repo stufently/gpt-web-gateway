@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.18.2 — 2026-12-18
+
+### Fixed
+
+- 2.18.1 still could not read the slider's position label on the live UI: the reader stopped
+  at the first ancestor of the thumb that had any text, and the track carries two lines of its
+  own, so the header ("6.2 Sol High") was never reached and every switch was skipped. The
+  reader now collects the short lines of every ancestor up to the popover root. The
+  "no readable label" log line shows those popover lines (only label-shaped ones when no
+  popover root is found). Verification after a switch attempt is lenient again — a learned
+  track still rejects "6.3 Astra Medium" for `standard`, but with nothing learned the pill
+  decides alone; in 2.18.1 a pill already on "6.2 Sol High" made `extended` unverified
+  whenever labels were unreadable and counted toward session degradation.
+
 ## 2.18.1 — 2026-12-18
 
 ### Fixed
