@@ -16,6 +16,7 @@ const assert = require('assert');
 const {
   parseSliderLabel,
   pickSliderLabel,
+  pickCaptionLines,
   walkSliderToLevel,
   pillAgreesWithSlider,
   _resetSliderMemo,
@@ -37,9 +38,17 @@ function sliderPage(labels, start, { stuck = false, captions = true, leftLockedA
     positions: labels.length, valueText: '', label: '',
     // The track's own text comes first (live 2.18.1: two non-label lines stopped the reader),
     // then the header.
-    captionLines: captions
-      ? ['Faster', 'Smarter', labels[index], ...(/ pro$/i.test(labels[index]) ? ['Consumes usage faster'] : [])]
-      : ['Faster', 'Smarter'],
+    // What readSliderState's page function reports: the track ancestor, then the popover root.
+    ancestors: [
+      { lines: ['Faster', 'Smarter'], textLength: 14, isRoot: false },
+      {
+        lines: captions
+          ? ['Faster', 'Smarter', labels[index], ...(/ pro$/i.test(labels[index]) ? ['Consumes usage faster'] : [])]
+          : ['Faster', 'Smarter'],
+        textLength: 80,
+        isRoot: true,
+      },
+    ],
     inPopover: true,
   });
   return {
@@ -68,7 +77,8 @@ function sliderIo(labels, start, opts = {}) {
     page: p,
     read: async () => {
       const s = await p.evaluate();
-      const parsed = pickSliderLabel(s.captionLines);
+      if (!s) return null;
+      const parsed = pickSliderLabel(pickCaptionLines(s.ancestors, { inPopover: s.inPopover }));
       return { index: s.index, positions: s.positions, label: parsed ? parsed.label : null };
     },
     press: (k) => p.keyboard.press(k),
@@ -337,7 +347,7 @@ t('a click that did not happen is not verified by a pill the known track contrad
   assert.strictEqual(r.verified, false);
 });
 
-t('labels unreadable, pill already on "6.2 Sol High": extended is still verified', async () => {
+t('labels unreadable, pill already on "6.2 Sol High": unverified, but no degradation', async () => {
   _test.resetMenuFailures();
   const degraded = [];
   const r = await _test.setThinkingMode({}, 'extended', {
@@ -348,7 +358,10 @@ t('labels unreadable, pill already on "6.2 Sol High": extended is still verified
     applyLevel: async () => ({ menuOpened: true, clicked: false, unsupported: false, disabled: false }),
     markDegraded: (reason) => degraded.push(reason),
   });
-  assert.strictEqual(r.verified, true);
+  // Nothing learned and nothing selected: the pill alone cannot tell "6.2 Sol High" from a
+  // later model's High, so it is not proof (Codex review of 2.18.2) — but the pill did not move
+  // away from the target, so the session is not charged for it.
+  assert.strictEqual(r.verified, false);
   assert.strictEqual(r.mode, 'extended');
   assert.strictEqual(_test.menuFailures(), 0);
   assert.deepStrictEqual(degraded, []);
@@ -370,6 +383,142 @@ t('Pro unavailable and no Extra High on the track: no session degradation', asyn
   }
   assert.deepStrictEqual(degraded, []);
   assert.strictEqual(_test.menuFailures(), 0);
+});
+
+// ---------------------------------------------------------------------------
+// Codex result review of 2.18.1..2.18.2 (2026-12-18)
+// ---------------------------------------------------------------------------
+
+t('after a failed switch with nothing learned, a pill on "6.3 Astra Medium" is not verified standard', async () => {
+  _test.resetMenuFailures();
+  const r = await _test.setThinkingMode({}, 'standard', {
+    env: {},
+    settle: async () => {},
+    readPill: async () => ({ level: 'medium', pillText: '6.3 astra medium' }),
+    // labels unreadable / walk inconclusive: nothing was selected, nothing learned
+    applyLevel: async () => ({ menuOpened: true, clicked: false, unsupported: false, disabled: false }),
+    markDegraded: () => {},
+  });
+  assert.strictEqual(r.verified, false);
+  assert.strictEqual(r.requestedVerified, false);
+});
+
+t('a slider stranded after a failed walk stops the turn before submit', async () => {
+  _test.resetMenuFailures();
+  // Thumb at "6.3 Astra Pro" and it will not come back.
+  const p = sliderPage(TRACK_2026_12, 2, { leftLockedAt: 5 });
+  let pill = { level: 'high', pillText: '6.2 sol high' };
+  await assert.rejects(
+    _test.setThinkingMode(p, 'extra_high', {
+      env: { TIER_FALLBACK_EXTRA_HIGH: 'off' },
+      settle: async () => {},
+      readPill: async () => pill,
+      applyLevel: async (pp, level) => {
+        const r = await _test.applyLevelViaSlider(pp, level);
+        pill = { level: 'pro', pillText: '6.3 astra pro' };
+        return r.result;
+      },
+      markDegraded: () => {},
+    }),
+    (err) => err.code === 'server_error' && /slider/i.test(err.message),
+  );
+});
+
+t('walker: a read that fails after a key press never reports the thumb as restored', async () => {
+  const io = sliderIo(TRACK_2026_12, 2);
+  const read = io.read;
+  let n = 0;
+  // The first read (start) works; the read after the first ArrowLeft returns null — the thumb
+  // DID move to 1, but the walker cannot see it.
+  io.read = async () => (n++ === 1 ? null : read());
+  const r = await walkSliderToLevel(io, 'veryhigh');
+  assert.notStrictEqual(r.status, 'selected');
+  assert.notStrictEqual(r.status, 'not-offered');
+  assert.notStrictEqual(r.restored, true);
+});
+
+t('adapter: a lost slider read is an adapter failure, not a clean "unsupported"', async () => {
+  const p = sliderPage(TRACK_2026_12, 2);
+  const ev = p.evaluate;
+  let n = 0;
+  p.evaluate = async () => (n++ === 1 ? null : ev());
+  const r = await _test.applyLevelViaSlider(p, 'veryhigh');
+  assert.strictEqual(r.result.unsupported, false);
+  assert.strictEqual(r.result.menuOpened, false);
+});
+
+t('walker: the fast path does not confirm a target once a header on the way dropped the map', async () => {
+  // Learned: Medium is at 1 ("6.2 Sol Medium") ... on the old track.
+  await walkSliderToLevel(sliderIo(['6.2 Sol Instant', '6.2 Sol Light', '6.2 Sol High', '6.3 Astra Light', '6.3 Astra Medium', '6.3 Astra Pro'], 5), 'veryhigh');
+  // Now the track changed: a Medium appeared at 1, left of the remembered "6.3 Astra Medium" at 4.
+  // Start at the left, so the remembered route to index 4 passes the changed position 1.
+  const io = sliderIo(TRACK_2026_12, 0);
+  const r = await walkSliderToLevel(io, 'medium');
+  assert.strictEqual(r.status, 'selected');
+  assert.strictEqual(io.page.index, 1, 'must settle on the leftmost Medium after re-reading the track');
+});
+
+t('caption lines: without a popover root, an ancestor holding page text is not collected', () => {
+  const ancestors = [
+    { lines: ['Faster', 'Smarter'], textLength: 14, isRoot: false },
+    { lines: ['Faster', 'Smarter', '6.2 Sol High'], textLength: 27, isRoot: false },
+    // the conversation: long, with a label-shaped line in a message
+    { lines: ['Faster', 'Smarter', '6.2 Sol High', '6.2 Sol Medium', 'ok'], textLength: 5000, isRoot: false },
+  ];
+  assert.deepStrictEqual(pickCaptionLines(ancestors, { inPopover: false }), ['Faster', 'Smarter', '6.2 Sol High']);
+  // Inside a recognised popover root, every level up to the root counts.
+  const rooted = [
+    { lines: ['Faster', 'Smarter'], textLength: 14, isRoot: false },
+    { lines: ['Faster', 'Smarter', '6.2 Sol High', 'Advanced'], textLength: 900, isRoot: true },
+    { lines: ['page', '6.3 Astra Pro'], textLength: 9000, isRoot: false },
+  ];
+  assert.deepStrictEqual(pickCaptionLines(rooted, { inPopover: true }), ['Faster', 'Smarter', '6.2 Sol High', 'Advanced']);
+  // Without a root the climb is also bounded in depth.
+  const deep = Array.from({ length: 10 }, (_, i) => ({ lines: [`l${i}`], textLength: 10 + i, isRoot: false }));
+  assert.ok(pickCaptionLines(deep, { inPopover: false }).length <= 4);
+});
+
+// ---------------------------------------------------------------------------
+// extra_high: no position on the 2026-12 track; TIER_FALLBACK_EXTRA_HIGH=extended (production values)
+// ---------------------------------------------------------------------------
+
+t('extra_high with TIER_FALLBACK_EXTRA_HIGH=extended runs on extended, verified, marked fallback', async () => {
+  _test.resetMenuFailures();
+  const { tierAvailability } = require('../src/chatgpt-tiers');
+  tierAvailability._reset();
+  const p = sliderPage(TRACK_2026_12, 0);
+  const levels = { 0: 'instant', 1: 'medium', 2: 'high', 4: 'medium', 5: 'pro' };
+  const pill = () => ({ level: levels[p.index] || null, pillText: TRACK_2026_12[p.index].toLowerCase() });
+  const calls = [];
+  const degraded = [];
+  const r = await _test.setThinkingMode(p, 'extra_high', {
+    env: { TIER_FALLBACK_EXTRA_HIGH: 'extended' },
+    settle: async () => {},
+    readPill: async () => pill(),
+    applyLevel: async (pp, level) => { calls.push(level); return (await _test.applyLevelViaSlider(pp, level)).result; },
+    markDegraded: (reason) => degraded.push(reason),
+  });
+  assert.deepStrictEqual(calls, ['veryhigh', 'high']);
+  assert.strictEqual(p.index, 2);
+  assert.strictEqual(r.mode, 'extended');
+  assert.strictEqual(r.verified, true);
+  assert.strictEqual(r.requestedVerified, false);
+  assert.deepStrictEqual(r.fallback, { from: 'extra_high', to: 'extended', reason: 'not-offered', verified: true });
+  assert.deepStrictEqual(degraded, []);
+  assert.strictEqual(_test.menuFailures(), 0);
+  // Once the track is known the absent tier costs no key presses at all.
+  const before = p.presses.length;
+  const again = await _test.setThinkingMode(p, 'extra_high', {
+    env: { TIER_FALLBACK_EXTRA_HIGH: 'extended' },
+    settle: async () => {},
+    readPill: async () => pill(),
+    applyLevel: async (pp, level) => (await _test.applyLevelViaSlider(pp, level)).result,
+    markDegraded: (reason) => degraded.push(reason),
+  });
+  assert.strictEqual(again.verified, true);
+  assert.strictEqual(again.mode, 'extended');
+  assert.strictEqual(p.presses.length, before, 'already on 6.2 Sol High: no walk');
+  tierAvailability._reset();
 });
 
 (async () => {

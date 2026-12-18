@@ -12,7 +12,9 @@
 #   --instant            Use thinking_mode=instant (faster, no reasoning)
 #   --standard           Use thinking_mode=standard (default)
 #   --extended           Try thinking_mode=extended (falls back to standard if UI has no extended)
-#   --extra-high         thinking_mode=extra_high (UI "Extra High"; non-Plus plans only)
+#   --extra-high         thinking_mode=extra_high. The 2026-12 UI has no Extra High: the server
+#                        answers on its TIER_FALLBACK_EXTRA_HIGH tier (extended), marked in
+#                        applied.thinking_fallback, thinking_verified=true
 #   --pro                thinking_mode=pro (UI "Pro"; slowest, non-Plus plans only)
 #   --web-search         DEPRECATED no-op (GPT-5.6 auto-searches; API ignores the field)
 #   --system "<text>"    Add a system message
@@ -41,7 +43,8 @@ Flags:
   --instant            thinking_mode=instant
   --standard           thinking_mode=standard (default)
   --extended           thinking_mode=extended (best-effort)
-  --extra-high         thinking_mode=extra_high (UI "Extra High", plan-dependent)
+  --extra-high         thinking_mode=extra_high (no Extra High in the 2026-12 UI: served on the
+                       server's fallback tier, extended; see applied.thinking_fallback)
   --pro                thinking_mode=pro (UI "Pro", slowest, plan-dependent)
   --web-search         DEPRECATED no-op (auto-search)
   --system "<text>"    system message

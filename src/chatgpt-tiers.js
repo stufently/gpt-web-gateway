@@ -9,7 +9,10 @@
 //   instant    ←→ Instant
 //   standard   ←→ Medium
 //   extended   ←→ High
-//   extra_high ←→ Extra High
+//   extra_high ←→ Extra High   — GONE from the 2026-12 six-position track: the walk reports it
+//                               as not offered. With TIER_FALLBACK_EXTRA_HIGH=extended (set on
+//                               the production deployment) it is served on High, verified, and
+//                               marked in applied.thinking_fallback; without it, unverified.
 //   pro        ←→ Pro
 //
 // Availability is PLAN-DEPENDENT: Plus exposes only the lower three. A tier that is not in
@@ -136,6 +139,33 @@ function pickSliderLabel(lines) {
   return null;
 }
 
+// Which text lines around the thumb may hold its label. `ancestors` is what the page reported
+// for each ancestor of the thumb, nearest first: { lines, textLength, isRoot }.
+//
+// Inside a recognised popover root every level up to the root counts — the popover is our UI.
+// WITHOUT a root nothing bounds the climb to the slider, and an ancestor that is a page-level
+// container carries the conversation, where a message can contain "6.2 Sol Medium" verbatim
+// (Codex review). So the unrooted climb stops at CAPTION_UNROOTED_DEPTH levels and at the first
+// ancestor whose text is too long to be a control.
+const CAPTION_MAX_LINES = 20;
+const CAPTION_UNROOTED_DEPTH = 4;
+const CAPTION_UNROOTED_MAX_CHARS = 400;
+
+function pickCaptionLines(ancestors, { inPopover = false } = {}) {
+  const out = [];
+  const list = Array.isArray(ancestors) ? ancestors : [];
+  for (let depth = 0; depth < list.length && out.length < CAPTION_MAX_LINES; depth++) {
+    const a = list[depth] || {};
+    if (!inPopover) {
+      if (depth >= CAPTION_UNROOTED_DEPTH) break;
+      if (!(a.textLength <= CAPTION_UNROOTED_MAX_CHARS)) break;
+    }
+    for (const l of Array.isArray(a.lines) ? a.lines : []) if (!out.includes(l)) out.push(l);
+    if (a.isRoot) break;
+  }
+  return out.slice(0, CAPTION_MAX_LINES);
+}
+
 // Labels already seen per track length: index → label text. A position's label is only shown
 // while the thumb sits on it, so without this every request would sweep the whole track. It is
 // a cache, never the authority: every step re-reads the header and a disagreement drops it.
@@ -194,12 +224,17 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
   let moves = 0;
   let unreadable = false;
   let jumped = false;   // a key moved the thumb by more than one position
+  // A read after a key press failed: the thumb may have moved, but `s` still holds the last
+  // position we SAW. From here nothing about the thumb can be claimed — least of all that it
+  // was put back (Codex review: a stale `s` reported restored=true for a thumb that had moved).
+  let lost = false;
+  let dropped = false;  // a header disagreed with the map during this walk
 
   const record = (st) => {
     if (!st.label) { unreadable = true; return; }
     const known = memo.get(st.index);
     // The UI changed under us: everything we believed about the other positions is suspect.
-    if (known !== undefined && known !== st.label) memo.clear();
+    if (known !== undefined && known !== st.label) { memo.clear(); dropped = true; }
     memo.set(st.index, st.label);
   };
   const isTarget = (st) => {
@@ -208,11 +243,12 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
   };
   // One step; returns false when the thumb did not move (end of track or refused).
   const step = async (dir) => {
-    if (moves >= budget) return false;
+    if (lost || moves >= budget) return false;
     await io.press(dir > 0 ? 'ArrowRight' : 'ArrowLeft');
     moves++;
     const next = await io.read();
-    if (!next || !Number.isInteger(next.index) || next.index === s.index) return false;
+    if (!next || !Number.isInteger(next.index)) { lost = true; return false; }
+    if (next.index === s.index) return false;
     // One key = one position. Anything else skipped a label we never read, so neither "first
     // match from the left" nor "not on the track" can be claimed any more (Codex review).
     const expected = s.index + (dir > 0 ? 1 : -1);
@@ -234,7 +270,9 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
   // A walk that cannot put the thumb back is never 'not-offered': the turn would run on
   // whatever position it stopped at (possibly Pro) while the caller sees a clean "unsupported".
   const giveUp = async (status, reason) => {
+    if (lost) return result('inconclusive', { reason: `${reason}+lost-read`, restored: false });
     await moveTo(startIndex);
+    if (lost) return result('inconclusive', { reason: `${reason}+lost-read`, restored: false });
     const restored = s.index === startIndex;
     if (!restored) return result('inconclusive', { reason: `${reason}+not-restored`, restored });
     return result(status, { reason, restored });
@@ -247,7 +285,11 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
   if (known && known.absent && !unreadable) return result('not-offered', { reason: 'memo' });
   if (known && Number.isInteger(known.index)) {
     if (s.index === known.index && isTarget(s)) return result('selected');
-    if (await moveTo(known.index) && isTarget(s)) return result('selected');
+    // A header that disagreed on the way means the track changed: the remembered index may no
+    // longer be the LEFTMOST match (a new "Sol Medium" left of the remembered "Astra Medium"),
+    // so the target is only confirmed by a full sweep (Codex review).
+    dropped = false;
+    if (await moveTo(known.index) && !dropped && isTarget(s)) return result('selected');
     // The cache lied or the thumb stuck — fall through to a full sweep with a clean slate.
     memo.clear();
     record(s);
@@ -258,7 +300,7 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
   // when every position left of it was READ: an unreadable "6.2 Sol Medium" must not let the
   // walk settle on "6.3 Astra Medium" and report it verified (Codex review).
   while (await step(-1)) { /* walk left, recording labels */ }
-  if (s.index !== 0) return giveUp('inconclusive', 'stuck-left');
+  if (lost || s.index !== 0) return giveUp('inconclusive', 'stuck-left');
   // Skipping positions on the way LEFT is harmless: the sweep reads them on the way right.
   jumped = false;
   unreadable = !s.label;
@@ -269,6 +311,7 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
       return result('selected');
     }
   }
+  if (lost) return giveUp('inconclusive', 'lost-read');
   if (jumped) return giveUp('inconclusive', 'skipped-position');
   if (s.index !== positions - 1) return giveUp('inconclusive', 'stuck-right');
   if (unreadable) return giveUp('inconclusive', 'unreadable-label');
@@ -308,8 +351,10 @@ function pillAgreesWithSlider(pillText, level, { strict = false, now = Date.now(
 // got a weaker answer than any tier it would have chosen deliberately.
 //
 // The fallback is one hop and explicit: pro → extra_high, the next tier down. It is NOT
-// a general "retry everything cheaper" policy; a request for extra_high that fails stays
-// a failure, because the caller asking for it has no cheaper intent to infer.
+// a general "retry everything cheaper" policy; by default a request for extra_high that fails
+// stays a failure, because the caller asking for it has no cheaper intent to infer. The
+// 2026-12 UI has no Extra High at all, so deployments on it set TIER_FALLBACK_EXTRA_HIGH=extended
+// (and pro then chains pro → extra_high → extended, the middle hop answered from the map).
 const DEFAULT_TIER_FALLBACKS = { pro: 'extra_high' };
 
 // Per-tier override, e.g. TIER_FALLBACK_PRO=extended. An empty value or off/none/false
@@ -521,6 +566,7 @@ module.exports = {
   levelAtIndex,
   parseSliderLabel,
   pickSliderLabel,
+  pickCaptionLines,
   walkSliderToLevel,
   pillAgreesWithSlider,
   _resetSliderMemo: () => sliderMemo.clear(),

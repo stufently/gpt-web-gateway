@@ -3451,7 +3451,7 @@ async function dismissModals(p) {
 // reports what is really active — the same soft-fail every other level already had.
 const {
   MODE_TO_LEVEL, LEVEL_TO_MODE, HIGH_EFFORT_MODES, LEVEL_ORDER, levelIndex, levelAtIndex,
-  pickSliderLabel, walkSliderToLevel, pillAgreesWithSlider,
+  pickSliderLabel, pickCaptionLines, walkSliderToLevel, pillAgreesWithSlider,
   fallbackChainFor, LIMIT_HINT_RE, detectTierLimit, tierAvailability,
 } = require('./chatgpt-tiers');
 // Per-level matchers for the composer pill / menu item text. In the RU UI "Instant" stays
@@ -3543,7 +3543,7 @@ const SLIDER_SEL = 'input[type="range"], [role="slider"]';
 // `index` is the position on the track, not the raw value: the two differ whenever the widget
 // uses a non-unit step (a 0..1 track with step 0.25 is still five tiers).
 async function readSliderState(p) {
-  return await p.evaluate((sel) => {
+  const raw = await p.evaluate((sel) => {
     const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     const el = Array.from(document.querySelectorAll(sel)).filter(vis)[0];
     if (!el) return null;
@@ -3561,31 +3561,38 @@ async function readSliderState(p) {
     const value = num(native ? el.value : el.getAttribute('aria-valuenow'));
     const span = max - min;
     // The position's NAME (2026-12: "6.2 Sol Medium") is rendered as a header in the popover,
-    // not on the thumb — aria-valuetext is empty. Collect the short text lines of the nearest
-    // ancestors that have any; the caller picks the first one that parses as a label.
-    // Scoped to the popover that holds the slider, so page text (the conversation) can never be
-    // collected; without a recognisable popover root the walk stays within four levels.
-    const root = el.closest('[data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], div.popover');
+    // not on the thumb — aria-valuetext is empty. Report the short text lines of each ancestor,
+    // nearest first; which of them may hold the label is decided in Node (pickCaptionLines in
+    // chatgpt-tiers.js, unit-tested): up to the popover root when there is one, otherwise only a
+    // few small ancestors, so the conversation can never be read as a label.
     // NOT "the first ancestor with any text": the track itself carries text lines that are not
-    // the label (2.18.1 stopped there and never reached the header — live, 2026-12-18), so the
-    // walk goes on up to the popover root and keeps every short line on the way.
-    const captionLines = [];
+    // the label (2.18.1 stopped there and never reached the header — live, 2026-12-18).
+    const root = el.closest('[data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], div.popover');
+    const ancestors = [];
     let node = el.parentElement;
-    for (let depth = 0; node && depth < (root ? 12 : 6) && captionLines.length < 20; depth++, node = node.parentElement) {
-      const lines = (node.innerText || '').split('\n')
+    for (let depth = 0; node && depth < (root ? 12 : 6); depth++, node = node.parentElement) {
+      const text = node.innerText || '';
+      const isRoot = node === root;
+      // A long unrooted ancestor is never used; do not even ship its lines out of the page.
+      const tooLong = !root && text.length > 400;
+      const lines = tooLong ? [] : text.split('\n')
         .map((l) => l.replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim())
-        .filter((l) => l && l.length <= 60);
-      for (const l of lines) if (!captionLines.includes(l)) captionLines.push(l);
-      if (node === root) break;
+        .filter((l) => l && l.length <= 60)
+        .slice(0, 30);
+      ancestors.push({ lines, textLength: text.length, isRoot });
+      if (isRoot || tooLong) break;
     }
     return {
-      native, min, max, step, value, captionLines: captionLines.slice(0, 20), inPopover: !!root,
+      native, min, max, step, value, ancestors, inPopover: !!root,
       index: value === null || step <= 0 ? null : Math.round((value - min) / step),
       positions: step > 0 && span >= 0 ? Math.round(span / step) + 1 : 0,
       valueText: (el.getAttribute('aria-valuetext') || '').trim().slice(0, 120),
       label: (el.getAttribute('aria-label') || '').trim().slice(0, 120),
     };
   }, SLIDER_SEL).catch(() => null);
+  if (!raw) return null;
+  const { ancestors, ...state } = raw;
+  return { ...state, captionLines: pickCaptionLines(ancestors, { inPopover: !!raw.inPopover }) };
 }
 
 // Rows inside the popover, by their visible label. The trailing lookahead replaces `\b`, which
@@ -3970,7 +3977,8 @@ async function applyLevelBySliderLabel(p, targetLevel, s) {
     console.log(`[ui-adapter] WARN: slider left at "${itemText}" after a failed walk — treating as adapter failure`);
     return {
       handled: true,
-      result: { menuOpened: false, clicked: false, unsupported: false, disabled: false, itemText, quotaHint: false },
+      // `stranded`: setThinkingMode must not let the turn run on this position (Codex review).
+      result: { menuOpened: false, clicked: false, unsupported: false, disabled: false, itemText, quotaHint: false, stranded: true },
     };
   }
   if (r.status === 'selected') {
@@ -4175,6 +4183,9 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
   // 2026-12 track has no Extra High, Pro out of quota ends exactly like this — and that is the
   // account's state, not a broken adapter (Codex review).
   let everyHopUnavailable = true;
+  // A failed slider walk could not put the thumb back: the composer sits on a position nobody
+  // asked for — after a sweep for an absent tier that is the far right, 6.3 Astra Pro.
+  let stranded = false;
   let after = before;
   // Why we left the requested tier. 'cooldown' when a previous request already found out.
   let fallbackReason = attempts[0] === chain[0] ? null : `cooldown:${cooledDownReason || 'unavailable'}`;
@@ -4198,15 +4209,17 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
 
     const attempt = await tryLevel(p, targetLevel);
     clicked = attempt.clicked;
+    if (attempt.stranded) stranded = true;
     await settle(300);
     // Source of truth — what the composer pill shows AFTER our click.
     after = await readPill(p);
     console.log(`[ui-adapter] Intelligence pill after:  level=${after.level} text="${after.pillText}"`);
-    // Lenient: a KNOWN map still rejects the wrong model ("6.3 Astra Medium" for standard), but
-    // with nothing learned the pill decides alone, as before. Strict here (2.18.1) turned a pill
-    // that already showed "6.2 Sol High" into an unverified `extended` whenever the labels could
-    // not be read, and counted it toward session degradation.
-    if (after.level === targetLevel && pillAgreesWithSlider(stripTierCaption(after.pillText), targetLevel)) {
+    // Strict: a model-qualified pill ("6.3 Astra Medium") is only proof once the track is known.
+    // A successful label walk has just learned it, so a real switch verifies; a failed one with
+    // nothing learned must not pass the wrong model off as `standard` (Codex review of 2.18.2,
+    // which was lenient here). A pill that already showed the target is not counted toward
+    // session degradation either way (startedAt.level === targetLevel below).
+    if (after.level === targetLevel && pillAgreesWithSlider(stripTierCaption(after.pillText), targetLevel, { strict: true })) {
       verified = true;
       // Proof the tier is back — clear any memo rather than sitting out the cooldown.
       tierAvailability.markAvailable(mode, { slotId: menuSlot.id });
@@ -4305,6 +4318,13 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // false plus the degradation counter (Codex review).
     if (verified) tierAvailability.recordFallback(requestedMode, effectiveMode);
     console.log(`[ui-adapter] TIER FALLBACK ${requestedMode} → ${effectiveMode} (${fallback.reason}, verified=${verified})`);
+  }
+
+  // Before submit, so no prompt is sent twice: a retry of the whole request is safe here.
+  if (stranded && !verified) {
+    const err = new Error(`Intelligence slider left on an unrequested position ("${after.pillText || '?'}") after a failed walk — turn not sent`);
+    err.code = 'server_error';
+    throw err;
   }
 
   return {

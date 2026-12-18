@@ -59,6 +59,13 @@ ok('per-tier env override picks a different fallback', () => {
   assert.deepStrictEqual(fallbackChainFor('pro', { TIER_FALLBACK_PRO: 'Extra High' }), ['pro', 'extra_high']);
 });
 
+ok('TIER_FALLBACK_EXTRA_HIGH=extended (2026-12 track has no Extra High): extra_high and pro chain to extended', () => {
+  const env = { TIER_FALLBACK_EXTRA_HIGH: 'extended' };
+  assert.deepStrictEqual(fallbackChainFor('extra_high', env), ['extra_high', 'extended']);
+  assert.deepStrictEqual(fallbackChainFor('pro', env), ['pro', 'extra_high', 'extended']);
+  assert.deepStrictEqual(fallbackChainFor('extended', env), ['extended']);
+});
+
 ok('the downgrade can be switched off entirely', () => {
   for (const off of ['', 'off', 'none', 'false', '0', 'disabled']) {
     assert.deepStrictEqual(fallbackChainFor('pro', { TIER_FALLBACK_PRO: off }), ['pro'], off);

@@ -294,6 +294,7 @@ Every endpoint returns a uniform error shape:
 | `CAPABILITIES_CACHE_TTL_MS` | Cache TTL for `/v1/images/capabilities` probe | `60000` |
 | `CHAT_COMPLETION_TIMEOUT_SEC` | Base wait for a text answer. The cluster runs **600** for the Extra High / Pro tiers, which think for minutes; see the ladder note on `CF_LOAD_BUDGET_SEC` before changing it | `360` |
 | `TIER_FALLBACK_PRO` | Tier used when `thinking_mode=pro` cannot be applied. `off`/`none`/empty disables the downgrade | `extra_high` |
+| `TIER_FALLBACK_EXTRA_HIGH` | Tier used when `thinking_mode=extra_high` cannot be applied. The 2026-12 UI has no Extra High position at all, so set it to `extended` there: the answer comes from High with `thinking_verified: true` and `applied.thinking_fallback` | unset (no downgrade) |
 | `TIER_UNAVAILABLE_COOLDOWN_SEC` | How long a tier proven unavailable is skipped outright. Cleared early on a successful selection. `0` = re-probe every request | `900` |
 | `CHAT_COMPLETION_RETRY_TIMEOUT_SEC` | One-time adaptive extension for text, granted only while the model is visibly streaming/thinking. Cluster runs **180** | `120` |
 | `CHAT_STALL_WINDOW_SEC` | Stuck-guard: extensions require page/text change or a response-stream chunk within the last N s (×2 for thinking modes, ×3 for `extra_high`/`pro`). A frozen page with a stop button is not "live" | `120` |
