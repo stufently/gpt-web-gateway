@@ -3566,19 +3566,20 @@ async function readSliderState(p) {
     // Scoped to the popover that holds the slider, so page text (the conversation) can never be
     // collected; without a recognisable popover root the walk stays within four levels.
     const root = el.closest('[data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], div.popover');
+    // NOT "the first ancestor with any text": the track itself carries text lines that are not
+    // the label (2.18.1 stopped there and never reached the header — live, 2026-12-18), so the
+    // walk goes on up to the popover root and keeps every short line on the way.
     const captionLines = [];
     let node = el.parentElement;
-    for (let depth = 0; node && depth < (root ? 12 : 4) && captionLines.length < 12; depth++, node = node.parentElement) {
-      const lines = (node.innerText || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim())
+    for (let depth = 0; node && depth < (root ? 12 : 6) && captionLines.length < 20; depth++, node = node.parentElement) {
+      const lines = (node.innerText || '').split('\n')
+        .map((l) => l.replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim())
         .filter((l) => l && l.length <= 60);
-      if (lines.length) {
-        for (const l of lines) if (!captionLines.includes(l)) captionLines.push(l);
-        break;
-      }
+      for (const l of lines) if (!captionLines.includes(l)) captionLines.push(l);
       if (node === root) break;
     }
     return {
-      native, min, max, step, value, captionLines: captionLines.slice(0, 12),
+      native, min, max, step, value, captionLines: captionLines.slice(0, 20), inPopover: !!root,
       index: value === null || step <= 0 ? null : Math.round((value - min) / step),
       positions: step > 0 && span >= 0 ? Math.round(span / step) + 1 : 0,
       valueText: (el.getAttribute('aria-valuetext') || '').trim().slice(0, 120),
@@ -4009,9 +4010,12 @@ async function applyLevelViaSlider(p, targetLevel) {
   if (s.positions > LEVEL_ORDER.length) {
     console.log(`[ui-adapter] Intelligence slider has ${s.positions} positions for ${LEVEL_ORDER.length} tiers`
       + ` (min=${s.min} max=${s.max} step=${s.step}) and no readable position label — cannot map index to tier,`
-      + ` skipping slider path. Label-shaped caption lines: ${JSON.stringify((s.captionLines || [])
-        .filter((l) => l.length <= 40 && /^(?:gpt-)?\d[\d.]*( [A-Za-zА-Яа-яЁё]+){1,3}$/.test(l)))}`
-      + ` (of ${(s.captionLines || []).length})`);
+      + ` skipping slider path. Caption lines: ${JSON.stringify((s.captionLines || [])
+        // Inside the popover the lines are UI copy and worth seeing whole; without a popover root
+        // only label-shaped ones are logged, so page text cannot leak into the log.
+        .filter((l) => l.length <= 40 && (s.inPopover || /^(?:gpt-)?\d[\d.]*( [A-Za-zА-Яа-яЁё]+){1,3}$/.test(l)))
+        .slice(0, 8))}`
+      + ` (of ${(s.captionLines || []).length}, inPopover=${!!s.inPopover})`);
     return { handled: false };
   }
   const targetIdx = levelIndex(targetLevel, s.positions);
@@ -4198,10 +4202,11 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // Source of truth — what the composer pill shows AFTER our click.
     after = await readPill(p);
     console.log(`[ui-adapter] Intelligence pill after:  level=${after.level} text="${after.pillText}"`);
-    // Lenient only right after a walk that reported success; otherwise nothing has just been
-    // read from the slider and the pill must stand on what the map knows (Codex review).
-    if (after.level === targetLevel
-      && pillAgreesWithSlider(stripTierCaption(after.pillText), targetLevel, { strict: !attempt.clicked })) {
+    // Lenient: a KNOWN map still rejects the wrong model ("6.3 Astra Medium" for standard), but
+    // with nothing learned the pill decides alone, as before. Strict here (2.18.1) turned a pill
+    // that already showed "6.2 Sol High" into an unverified `extended` whenever the labels could
+    // not be read, and counted it toward session degradation.
+    if (after.level === targetLevel && pillAgreesWithSlider(stripTierCaption(after.pillText), targetLevel)) {
       verified = true;
       // Proof the tier is back — clear any memo rather than sitting out the cooldown.
       tierAvailability.markAvailable(mode, { slotId: menuSlot.id });

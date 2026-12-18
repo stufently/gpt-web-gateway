@@ -35,9 +35,12 @@ function sliderPage(labels, start, { stuck = false, captions = true, leftLockedA
   const state = () => ({
     native: false, min: 0, max: labels.length - 1, step: 1, value: index, index,
     positions: labels.length, valueText: '', label: '',
+    // The track's own text comes first (live 2.18.1: two non-label lines stopped the reader),
+    // then the header.
     captionLines: captions
-      ? [labels[index], ...(/ pro$/i.test(labels[index]) ? ['Consumes usage faster'] : [])]
-      : [],
+      ? ['Faster', 'Smarter', labels[index], ...(/ pro$/i.test(labels[index]) ? ['Consumes usage faster'] : [])]
+      : ['Faster', 'Smarter'],
+    inPopover: true,
   });
   return {
     presses,
@@ -322,7 +325,8 @@ t('after a restart, a pill on "6.3 Astra Medium" is not taken as standard withou
   assert.deepStrictEqual(calls, ['medium']);
 });
 
-t('a click that did not happen is not verified by an ambiguous pill', async () => {
+t('a click that did not happen is not verified by a pill the known track contradicts', async () => {
+  await walkSliderToLevel(sliderIo(TRACK_2026_12, 0), 'veryhigh'); // learn the track
   const r = await _test.setThinkingMode({}, 'standard', {
     env: {},
     settle: async () => {},
@@ -331,6 +335,23 @@ t('a click that did not happen is not verified by an ambiguous pill', async () =
     markDegraded: () => {},
   });
   assert.strictEqual(r.verified, false);
+});
+
+t('labels unreadable, pill already on "6.2 Sol High": extended is still verified', async () => {
+  _test.resetMenuFailures();
+  const degraded = [];
+  const r = await _test.setThinkingMode({}, 'extended', {
+    env: {},
+    settle: async () => {},
+    readPill: async () => ({ level: 'high', pillText: '6.2 sol high' }),
+    // the slider path could not read labels → nothing clicked
+    applyLevel: async () => ({ menuOpened: true, clicked: false, unsupported: false, disabled: false }),
+    markDegraded: (reason) => degraded.push(reason),
+  });
+  assert.strictEqual(r.verified, true);
+  assert.strictEqual(r.mode, 'extended');
+  assert.strictEqual(_test.menuFailures(), 0);
+  assert.deepStrictEqual(degraded, []);
 });
 
 t('Pro unavailable and no Extra High on the track: no session degradation', async () => {
