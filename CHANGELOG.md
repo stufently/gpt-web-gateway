@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.18.3 — 2026-12-18
+
+### Fixed
+
+- Tier switch hardening after a Codex review of 2.18.1–2.18.2:
+  - a pill showing a model-qualified label ("6.3 Astra Medium") verifies a switch only once
+    the track is known — 2.18.2 accepted it as `standard` after a FAILED switch with nothing
+    learned. A pill that already showed the target is still not charged as degradation;
+  - a slider walk that cannot put the thumb back no longer lets the turn run where it stopped
+    (after a sweep for an absent tier that is "6.3 Astra Pro"): the request fails with a
+    retryable `server_error` before anything is sent;
+  - a header read that fails after a key press marks the walk as lost — it used to report
+    the thumb as restored from a stale index;
+  - the learned-map shortcut no longer confirms a remembered position after a header on the
+    way disagreed with the map; it re-reads the whole track, so a new leftmost match wins;
+  - without a recognised popover root, label candidates come only from the nearest four small
+    ancestors (≤400 chars), so conversation text can never be read as a position label. The
+    rule lives in `pickCaptionLines` (src/chatgpt-tiers.js).
+
+### Changed
+
+- `TIER_FALLBACK_EXTRA_HIGH` documented: the 2026-12 UI has no Extra High position, and with
+  `TIER_FALLBACK_EXTRA_HIGH=extended` an `extra_high` request is served on High with
+  `thinking_verified: true` and `applied.thinking_fallback` (`pro` chains
+  pro → extra_high → extended). Tests: `scripts/test-slider-labels.js`, `scripts/test-tiers.js`.
+
 ## 2.18.2 — 2026-12-18
 
 ### Fixed
