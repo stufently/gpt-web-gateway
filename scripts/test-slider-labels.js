@@ -552,8 +552,9 @@ t('index path: a read lost after a key press is a stranded slider', async () => 
   assert.strictEqual(r.result.menuOpened, false);
 });
 
-t('degradation counts a stranded walk and a known-wrong model on the same effort', async () => {
-  await walkSliderToLevel(sliderIo(TRACK_2026_12, 0), 'veryhigh'); // learn the track
+t('degradation counts a stranded walk even when the pill started on the same effort', async () => {
+  // Nothing learned: "6.3 Astra Medium" does not pass the strict "already there" check (so the
+  // walk runs) and nothing contradicts it either — only `stranded` can make this count.
   _test.resetMenuFailures();
   await assert.rejects(_test.setThinkingMode({}, 'standard', {
     env: {},
@@ -562,17 +563,7 @@ t('degradation counts a stranded walk and a known-wrong model on the same effort
     applyLevel: async () => ({ menuOpened: false, clicked: false, unsupported: false, disabled: false, stranded: true }),
     markDegraded: () => {},
   }));
-  assert.strictEqual(_test.menuFailures(), 1, 'stranded walk from "6.3 Astra Medium"');
-  _test.resetMenuFailures();
-  const r = await _test.setThinkingMode({}, 'standard', {
-    env: {},
-    settle: async () => {},
-    readPill: async () => ({ level: 'medium', pillText: '6.3 astra medium' }),
-    applyLevel: async () => ({ menuOpened: true, clicked: false, unsupported: false, disabled: false }),
-    markDegraded: () => {},
-  });
-  assert.strictEqual(r.verified, false);
-  assert.strictEqual(_test.menuFailures(), 1, 'switch away from the known-wrong model failed');
+  assert.strictEqual(_test.menuFailures(), 1);
 });
 
 t('the fallback reason is why the REQUESTED tier was left, not the last hop', async () => {

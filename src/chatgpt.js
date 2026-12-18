@@ -4280,10 +4280,7 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // streak so a run of such requests can never tear the session down.
     menuSlot.menuFailures = 0;
     console.log(`[ui-adapter] "${targetLevel}" is not selectable on this account — not counting as degradation`);
-  } else if (stranded || startedAt.level !== targetLevel
-      // Same effort word, but the known track says the pill is on the other model
-      // ("6.3 Astra Medium" for standard): a failed switch away from it is a real failure.
-      || !pillAgreesWithSlider(stripTierCaption(startedAt.pillText), targetLevel)) {
+  } else if (stranded || startedAt.level !== targetLevel) {
     // A real switch attempt that did NOT verify (menu didn't open / item click missed /
     // pill unchanged) counts toward degradation regardless of which step failed. Counted
     // ONCE per call, not once per tier in the chain — a downgrade must not double-charge

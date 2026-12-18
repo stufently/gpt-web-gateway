@@ -20,8 +20,8 @@
     rule lives in `pickCaptionLines` (src/chatgpt-tiers.js);
   - second review pass: a stranded walk is never verified even if the pill already reads as the
     target; the index path (unlabelled tracks) treats a lost read as stranded too; a stranded
-    walk, or a failed switch away from a pill the known track contradicts ("6.3 Astra Medium"
-    for `standard`), counts toward session degradation; `thinking_fallback.reason` keeps why
+    walk counts toward session degradation even when the pill started on the target's effort
+    word; `thinking_fallback.reason` keeps why
     the REQUESTED tier was left (Pro `quota`), not the reason of a later hop.
 
 ### Changed
