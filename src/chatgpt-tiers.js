@@ -101,9 +101,10 @@ function parseSliderLabel(text) {
   if (!line || line.length > 60) return null;
   const m = SLIDER_LABEL_RE.exec(line);
   if (!m) return null;
-  // Try "<model> <effort>" first, then the whole tail as the effort ("6 Pro").
+  // The whole tail as the effort FIRST ("6 Pro", "6 Extra High" — trying "<model> <effort>"
+  // first read the latter as model "extra" + effort "high"), then "<model> <effort>".
   const words = m[2].split(' ');
-  const tries = words.length > 1 ? [[words[0], words.slice(1).join(' ')], [null, m[2]]] : [[null, m[2]]];
+  const tries = words.length > 1 ? [[null, m[2]], [words[0], words.slice(1).join(' ')]] : [[null, m[2]]];
   for (const [model, rest] of tries) {
     const effort = rest.toLowerCase().trim();
     const hit = SLIDER_EFFORTS.find(([, rx]) => rx.test(effort));
@@ -186,6 +187,7 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
   const budget = Number.isFinite(maxMoves) ? maxMoves : positions * 4 + 4;
   let moves = 0;
   let unreadable = false;
+  let jumped = false;   // a key moved the thumb by more than one position
 
   const record = (st) => {
     if (!st.label) { unreadable = true; return; }
@@ -205,8 +207,12 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
     moves++;
     const next = await io.read();
     if (!next || !Number.isInteger(next.index) || next.index === s.index) return false;
+    // One key = one position. Anything else skipped a label we never read, so neither "first
+    // match from the left" nor "not on the track" can be claimed any more (Codex review).
+    const expected = s.index + (dir > 0 ? 1 : -1);
     s = next;
     record(s);
+    if (s.index !== expected) { jumped = true; return false; }
     return true;
   };
   const moveTo = async (index) => {
@@ -239,6 +245,7 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
     // The cache lied or the thumb stuck — fall through to a full sweep with a clean slate.
     memo.clear();
     record(s);
+    jumped = false;
   }
 
   // Full sweep: to the left end, then right until the first matching label. "First" only counts
@@ -246,6 +253,8 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
   // walk settle on "6.3 Astra Medium" and report it verified (Codex review).
   while (await step(-1)) { /* walk left, recording labels */ }
   if (s.index !== 0) return giveUp('inconclusive', 'stuck-left');
+  // Skipping positions on the way LEFT is harmless: the sweep reads them on the way right.
+  jumped = false;
   unreadable = !s.label;
   if (isTarget(s)) return result('selected');
   while (await step(1)) {
@@ -254,6 +263,7 @@ async function walkSliderToLevel(io, level, { maxMoves, now = Date.now() } = {})
       return result('selected');
     }
   }
+  if (jumped) return giveUp('inconclusive', 'skipped-position');
   if (s.index !== positions - 1) return giveUp('inconclusive', 'stuck-right');
   if (unreadable) return giveUp('inconclusive', 'unreadable-label');
   return giveUp('not-offered', 'sweep');

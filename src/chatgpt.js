@@ -3962,6 +3962,16 @@ async function applyLevelBySliderLabel(p, targetLevel, s) {
     + ` at index=${r.index} "${r.label || ''}" (moves=${r.moves}${r.reason ? `, ${r.reason}` : ''})`
     + ` track=${JSON.stringify(r.seen)}`);
   const itemText = r.label || '';
+  if (r.restored === false) {
+    // The walk could not put the thumb back: the turn would run on wherever it stopped (the far
+    // right is Pro). That is the control misbehaving, not a fact about the tier — report it as
+    // an adapter failure so it counts toward session degradation (Codex review).
+    console.log(`[ui-adapter] WARN: slider left at "${itemText}" after a failed walk — treating as adapter failure`);
+    return {
+      handled: true,
+      result: { menuOpened: false, clicked: false, unsupported: false, disabled: false, itemText, quotaHint: false },
+    };
+  }
   if (r.status === 'selected') {
     return {
       handled: true,
@@ -3999,7 +4009,8 @@ async function applyLevelViaSlider(p, targetLevel) {
   if (s.positions > LEVEL_ORDER.length) {
     console.log(`[ui-adapter] Intelligence slider has ${s.positions} positions for ${LEVEL_ORDER.length} tiers`
       + ` (min=${s.min} max=${s.max} step=${s.step}) and no readable position label — cannot map index to tier,`
-      + ` skipping slider path. Label-like caption lines: ${JSON.stringify((s.captionLines || []).filter((l) => /^(?:gpt-)?\d/i.test(l)))}`
+      + ` skipping slider path. Label-shaped caption lines: ${JSON.stringify((s.captionLines || [])
+        .filter((l) => l.length <= 40 && /^(?:gpt-)?\d[\d.]*( [A-Za-zА-Яа-яЁё]+){1,3}$/.test(l)))}`
       + ` (of ${(s.captionLines || []).length})`);
     return { handled: false };
   }
@@ -4172,7 +4183,7 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // Two slider positions can share an effort word ("6.2 Sol Medium" / "6.3 Astra Medium"),
     // and the pill matcher sees only the effort — so the pill must also agree with the
     // position the slider walk would pick, once the track is known.
-    if (before.level === targetLevel && pillAgreesWithSlider(before.pillText, targetLevel, { strict: true })) {
+    if (before.level === targetLevel && pillAgreesWithSlider(stripTierCaption(before.pillText), targetLevel, { strict: true })) {
       clicked = true;              // already at target — nothing to do
       verified = true;
       after = before;
@@ -4187,7 +4198,10 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // Source of truth — what the composer pill shows AFTER our click.
     after = await readPill(p);
     console.log(`[ui-adapter] Intelligence pill after:  level=${after.level} text="${after.pillText}"`);
-    if (after.level === targetLevel && pillAgreesWithSlider(after.pillText, targetLevel)) {
+    // Lenient only right after a walk that reported success; otherwise nothing has just been
+    // read from the slider and the pill must stand on what the map knows (Codex review).
+    if (after.level === targetLevel
+      && pillAgreesWithSlider(stripTierCaption(after.pillText), targetLevel, { strict: !attempt.clicked })) {
       verified = true;
       // Proof the tier is back — clear any memo rather than sitting out the cooldown.
       tierAvailability.markAvailable(mode, { slotId: menuSlot.id });

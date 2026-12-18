@@ -29,7 +29,7 @@ const TRACK_2026_12 = [
 
 // A page double for the slider path. `evaluate` answers readSliderState() (the only evaluate the
 // slider path makes on success); keys move a thumb clamped to the track like the real widget.
-function sliderPage(labels, start, { stuck = false, captions = true, leftLockedAt = null } = {}) {
+function sliderPage(labels, start, { stuck = false, captions = true, leftLockedAt = null, jumpFrom = null } = {}) {
   let index = start;
   const presses = [];
   const state = () => ({
@@ -48,6 +48,7 @@ function sliderPage(labels, start, { stuck = false, captions = true, leftLockedA
         presses.push(k);
         if (stuck) return;
         if (index === leftLockedAt) leftLockedAt = 'locked';
+        if (k === 'ArrowRight' && index === jumpFrom) { index = Math.min(index + 2, labels.length - 1); return; }
         if (k === 'ArrowRight' && index < labels.length - 1) index++;
         if (k === 'ArrowLeft' && index > 0 && leftLockedAt !== 'locked') index--;
       },
@@ -107,6 +108,9 @@ t('other shapes: bare version, GPT- prefix, RU effort, extra high', () => {
   assert.strictEqual(parseSliderLabel('5.6 Sol Очень высокий').level, 'veryhigh');
   assert.strictEqual(parseSliderLabel('6.2 Sol Extra High').level, 'veryhigh');
   assert.strictEqual(parseSliderLabel('6.2 Sol High').level, 'high');
+  // A compound effort without a model name is NOT model "extra" + effort "high".
+  assert.strictEqual(parseSliderLabel('6 Extra High').level, 'veryhigh');
+  assert.strictEqual(parseSliderLabel('6 Very High').level, 'veryhigh');
 });
 
 t('non-labels do not parse (an unreadable label must never pick a tier)', () => {
@@ -239,6 +243,21 @@ t('walker: an unreadable position left of a match blocks the match', async () =>
   assert.strictEqual(io.page.index, 2);
 });
 
+t('walker: a key that skips a position is inconclusive (never "first match")', async () => {
+  // ArrowRight from index 0 lands on 2, skipping "6.2 Sol Medium".
+  const io = sliderIo(TRACK_2026_12, 0, { jumpFrom: 0 });
+  const r = await walkSliderToLevel(io, 'medium');
+  assert.strictEqual(r.status, 'inconclusive');
+  assert.notStrictEqual(io.page.index, 4);
+});
+
+t('adapter: a thumb stranded after a failed walk is an adapter failure', async () => {
+  const p = sliderPage(TRACK_2026_12, 2, { leftLockedAt: 5 });
+  const r = await _test.applyLevelViaSlider(p, 'veryhigh');
+  assert.strictEqual(r.result.menuOpened, false);
+  assert.strictEqual(r.result.unsupported, false);
+});
+
 t('walker: the learned map expires and the track is read again', async () => {
   await walkSliderToLevel(sliderIo(TRACK_2026_12, 2), 'veryhigh', { now: 0 });
   const fresh = sliderIo(TRACK_2026_12, 2);
@@ -260,6 +279,9 @@ t('pill "6.3 Astra Medium" is not "standard" once the track is known', async () 
   // ...but the "already there, skip the menu" shortcut is strict about it.
   assert.strictEqual(pillAgreesWithSlider('6.3 astra medium', 'medium', { strict: true }), false);
   assert.strictEqual(pillAgreesWithSlider('medium', 'medium', { strict: true }), true);
+  // A caption in front of the label is stripped by the caller (stripTierCaption) — pinned here.
+  const { stripTierCaption } = require('../src/composer-dom');
+  assert.strictEqual(pillAgreesWithSlider(stripTierCaption('Intelligence 6.3 Astra Medium'), 'medium', { strict: true }), false);
   await walkSliderToLevel(sliderIo(TRACK_2026_12, 0), 'veryhigh'); // full sweep learns the track
   assert.strictEqual(pillAgreesWithSlider('6.3 astra medium', 'medium'), false);
   assert.strictEqual(pillAgreesWithSlider('6.2 sol medium', 'medium'), true);
@@ -295,6 +317,17 @@ t('after a restart, a pill on "6.3 Astra Medium" is not taken as standard withou
     markDegraded: () => {},
   });
   assert.deepStrictEqual(calls, ['medium']);
+});
+
+t('a click that did not happen is not verified by an ambiguous pill', async () => {
+  const r = await _test.setThinkingMode({}, 'standard', {
+    env: {},
+    settle: async () => {},
+    readPill: async () => ({ level: 'medium', pillText: '6.3 astra medium' }),
+    applyLevel: async () => ({ menuOpened: true, clicked: false, unsupported: false, disabled: false }),
+    markDegraded: () => {},
+  });
+  assert.strictEqual(r.verified, false);
 });
 
 t('Pro unavailable and no Extra High on the track: no session degradation', async () => {
