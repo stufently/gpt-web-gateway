@@ -4055,12 +4055,13 @@ async function applyLevelViaSlider(p, targetLevel) {
     + ` → ${targetIdx} (${targetLevel})`);
 
   let moves = 0;
+  let lost = false;              // a read failed after a key press: the thumb may have moved
   let guard = s.positions + 2;   // never loop longer than the track is wide
   while (s.index !== targetIdx && guard-- > 0) {
     await p.keyboard.press(s.index < targetIdx ? 'ArrowRight' : 'ArrowLeft').catch(() => {});
     await p.waitForTimeout(150).catch(() => {});
     const next = await readSliderState(p);
-    if (!next || next.index === null) break;
+    if (!next || next.index === null) { lost = true; break; }
     if (next.index === s.index) break;   // refused to move — see below
     s = next;
     moves++;
@@ -4070,6 +4071,14 @@ async function applyLevelViaSlider(p, targetLevel) {
     return {
       handled: true,
       result: { menuOpened: true, clicked: true, unsupported: false, disabled: false, itemText: s.valueText, quotaHint: LIMIT_HINT_RE.test(s.valueText) },
+    };
+  }
+  if (lost) {
+    // Same as a stranded label walk: the position is unknown, so the turn must not run on it.
+    console.log(`[ui-adapter] WARN: slider read lost after a key press (last seen index=${s.index}) — treating as adapter failure`);
+    return {
+      handled: true,
+      result: { menuOpened: false, clicked: false, unsupported: false, disabled: false, itemText: s.valueText, quotaHint: false, stranded: true },
     };
   }
   // Stuck short of the target — reported as INCONCLUSIVE, never as "the tier is unavailable".
@@ -4219,7 +4228,9 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // nothing learned must not pass the wrong model off as `standard` (Codex review of 2.18.2,
     // which was lenient here). A pill that already showed the target is not counted toward
     // session degradation either way (startedAt.level === targetLevel below).
-    if (after.level === targetLevel && pillAgreesWithSlider(stripTierCaption(after.pillText), targetLevel, { strict: true })) {
+    // A stranded walk is never proof: the pill can lag a thumb whose position we lost.
+    if (!attempt.stranded && after.level === targetLevel
+        && pillAgreesWithSlider(stripTierCaption(after.pillText), targetLevel, { strict: true })) {
       verified = true;
       // Proof the tier is back — clear any memo rather than sitting out the cooldown.
       tierAvailability.markAvailable(mode, { slotId: menuSlot.id });
@@ -4255,7 +4266,9 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     const strikesNeeded = STICKY_AFTER[reason] ?? Infinity;
     tierAvailability.noteUnavailable(mode, reason, { stickyAfter: strikesNeeded, env, slotId: menuSlot.id });
     if (isLast) break;
-    fallbackReason = reason;
+    // Why the REQUESTED tier was left — a later hop's reason (Extra High "not-offered" after a
+    // Pro "quota") must not overwrite it.
+    if (!fallbackReason) fallbackReason = reason;
     before = after;               // next hop compares against what the pill shows now
   }
 
@@ -4267,7 +4280,10 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     // streak so a run of such requests can never tear the session down.
     menuSlot.menuFailures = 0;
     console.log(`[ui-adapter] "${targetLevel}" is not selectable on this account — not counting as degradation`);
-  } else if (startedAt.level !== targetLevel) {
+  } else if (stranded || startedAt.level !== targetLevel
+      // Same effort word, but the known track says the pill is on the other model
+      // ("6.3 Astra Medium" for standard): a failed switch away from it is a real failure.
+      || !pillAgreesWithSlider(stripTierCaption(startedAt.pillText), targetLevel)) {
     // A real switch attempt that did NOT verify (menu didn't open / item click missed /
     // pill unchanged) counts toward degradation regardless of which step failed. Counted
     // ONCE per call, not once per tier in the chain — a downgrade must not double-charge

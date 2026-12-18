@@ -521,6 +521,83 @@ t('extra_high with TIER_FALLBACK_EXTRA_HIGH=extended runs on extended, verified,
   tierAvailability._reset();
 });
 
+// ---------------------------------------------------------------------------
+// Codex result review of 2.18.3 (second pass)
+// ---------------------------------------------------------------------------
+
+t('a stranded walk is never verified, even when the pill reads as the target', async () => {
+  _test.resetMenuFailures();
+  const reads = [{ level: 'high', pillText: 'high' }, { level: 'medium', pillText: 'medium' }];
+  await assert.rejects(
+    _test.setThinkingMode({}, 'standard', {
+      env: {},
+      settle: async () => {},
+      readPill: async () => (reads.length > 1 ? reads.shift() : reads[0]),
+      applyLevel: async () => ({ menuOpened: false, clicked: false, unsupported: false, disabled: false, stranded: true }),
+      markDegraded: () => {},
+    }),
+    (err) => err.code === 'server_error',
+  );
+});
+
+t('index path: a read lost after a key press is a stranded slider', async () => {
+  const p = sliderPage(['a', 'b', 'c', 'd', 'e'], 0, { captions: false });
+  const ev = p.evaluate;
+  let n = 0;
+  p.evaluate = async () => (n++ === 1 ? null : ev());
+  const r = await _test.applyLevelViaSlider(p, 'high');
+  assert.strictEqual(r.handled, true);
+  assert.strictEqual(r.result.clicked, false);
+  assert.strictEqual(r.result.stranded, true);
+  assert.strictEqual(r.result.menuOpened, false);
+});
+
+t('degradation counts a stranded walk and a known-wrong model on the same effort', async () => {
+  await walkSliderToLevel(sliderIo(TRACK_2026_12, 0), 'veryhigh'); // learn the track
+  _test.resetMenuFailures();
+  await assert.rejects(_test.setThinkingMode({}, 'standard', {
+    env: {},
+    settle: async () => {},
+    readPill: async () => ({ level: 'medium', pillText: '6.3 astra medium' }),
+    applyLevel: async () => ({ menuOpened: false, clicked: false, unsupported: false, disabled: false, stranded: true }),
+    markDegraded: () => {},
+  }));
+  assert.strictEqual(_test.menuFailures(), 1, 'stranded walk from "6.3 Astra Medium"');
+  _test.resetMenuFailures();
+  const r = await _test.setThinkingMode({}, 'standard', {
+    env: {},
+    settle: async () => {},
+    readPill: async () => ({ level: 'medium', pillText: '6.3 astra medium' }),
+    applyLevel: async () => ({ menuOpened: true, clicked: false, unsupported: false, disabled: false }),
+    markDegraded: () => {},
+  });
+  assert.strictEqual(r.verified, false);
+  assert.strictEqual(_test.menuFailures(), 1, 'switch away from the known-wrong model failed');
+});
+
+t('the fallback reason is why the REQUESTED tier was left, not the last hop', async () => {
+  _test.resetMenuFailures();
+  const { tierAvailability } = require('../src/chatgpt-tiers');
+  tierAvailability._reset();
+  let level = 'medium';
+  const r = await _test.setThinkingMode({}, 'pro', {
+    env: { TIER_FALLBACK_EXTRA_HIGH: 'extended', TIER_UNAVAILABLE_COOLDOWN_SEC: '0' },
+    settle: async () => {},
+    readPill: async () => ({ level, pillText: level }),
+    applyLevel: async (_p, target) => {
+      if (target === 'pro') return { menuOpened: true, clicked: false, unsupported: false, disabled: true, quotaHint: true };
+      if (target === 'veryhigh') return { menuOpened: true, clicked: false, unsupported: true, disabled: false };
+      level = target;
+      return { menuOpened: true, clicked: true, unsupported: false, disabled: false };
+    },
+    markDegraded: () => {},
+  });
+  assert.strictEqual(r.mode, 'extended');
+  assert.strictEqual(r.verified, true);
+  assert.strictEqual(r.fallback.reason, 'quota');
+  tierAvailability._reset();
+});
+
 (async () => {
   for (const fn of tests) await fn();
   console.log(`\n${passed} slider label tests passed`);

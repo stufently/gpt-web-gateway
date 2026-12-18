@@ -17,7 +17,12 @@
     way disagreed with the map; it re-reads the whole track, so a new leftmost match wins;
   - without a recognised popover root, label candidates come only from the nearest four small
     ancestors (≤400 chars), so conversation text can never be read as a position label. The
-    rule lives in `pickCaptionLines` (src/chatgpt-tiers.js).
+    rule lives in `pickCaptionLines` (src/chatgpt-tiers.js);
+  - second review pass: a stranded walk is never verified even if the pill already reads as the
+    target; the index path (unlabelled tracks) treats a lost read as stranded too; a stranded
+    walk, or a failed switch away from a pill the known track contradicts ("6.3 Astra Medium"
+    for `standard`), counts toward session degradation; `thinking_fallback.reason` keeps why
+    the REQUESTED tier was left (Pro `quota`), not the reason of a later hop.
 
 ### Changed
 
