@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.18.1 — 2026-12-18
 
 ### Fixed
 
