@@ -74,6 +74,7 @@ git diff --cached | grep -nEi \
   без await и бросить `retryAfterMaintenance`; ждать обслуживание из слота = дедлок.
 - Пейсинг — хук `beforeSubmit` прямо перед отправкой промпта: пауза на слот +
   разнос стартов `MIN_TURN_STAGGER_SEC` + общий rate-limit cooldown.
+- Бэклог — `TASKS.md`.
 - Спеки и отчёты мутаций вех — `docs/specs/parallel-*.md`.
 - После submit ход не повторяется: повтор отправит промпт второй раз. Единственное
   исключение — stall-повтор (`err.stallNoAnswer`, с 2.16.0, спеки
