@@ -55,6 +55,20 @@ add("ChatGPT's own rate limit DOES arm the cooldown", () => {
   assert.ok(getRateLimitedUntil() > before, 'a real limit must arm a cooldown');
 });
 
+add('the wording of the limit is matched in any case', () => {
+  setRateLimitedUntil(0);
+  handleRateLimitError(new Error('Rate limit exceeded, please slow down'));
+  assert.ok(getRateLimitedUntil() > Date.now(), 'a capitalised limit must arm a cooldown');
+});
+
+add('a limit of one tier arms nothing, whatever its text says', () => {
+  setRateLimitedUntil(0);
+  const err = new Error('ChatGPT reported the pro tier limit for this account: Pro Rate limit reached');
+  err.code = 'tier_limit';
+  handleRateLimitError(err);
+  assert.strictEqual(getRateLimitedUntil(), 0);
+});
+
 add('a reset time named by ChatGPT is honoured over the default', () => {
   setRateLimitedUntil(0);
   const before = Date.now();

@@ -481,7 +481,9 @@ function handleRateLimitError(err) {
   // so a client that keeps retrying would hold its own service shut indefinitely,
   // logging a limit ChatGPT never sent each time. Found by codex.
   if (err.armsCooldown === false) return;
-  if (err.message && err.message.includes('rate limit')) {
+  // One tier out of quota is not a limit on the account; its message quotes the page verbatim.
+  if (err.code === 'tier_limit') return;
+  if (err.message && /rate limit/i.test(err.message)) {
     const parsedMs = parseResetTime(err.message);
     const cooldownMs = parsedMs || RATE_LIMIT_COOLDOWN_MS;
     // Cap at 24 hours max to avoid 720h lockout blocking the API forever

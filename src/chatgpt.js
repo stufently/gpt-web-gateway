@@ -3468,7 +3468,9 @@ const LEVEL_MATCH = {
 };
 // The composer pill sometimes prefixes the level with the model name:
 // "5.6 Sol Очень высокий" / "GPT-5.6 Sol Very high". Strip it before level matching.
-const PILL_MODEL_PREFIX = /^(?:gpt-)?\d[\d.]*(?:\s+[a-z]+)?\s+/i;
+// A first word that opens a tier name of its own ("6.2 Pro Extended", "6.2 Extra High") is not
+// part of the model.
+const PILL_MODEL_PREFIX = /^(?:gpt-)?\d[\d.]*(?:\s+(?!pro\s+(?:extended|расширенн)|(?:extra|very)\s+high)[a-z]+)?\s+/i;
 // Prefix list to CLICK a target level inside the open dropdown (menu items are English).
 // NB ordering matters for the fallback prefix clicker: it matches by PREFIX, so 'high' would
 // also match "High" when aiming at "Extra High". The veryhigh entry therefore lists only the
@@ -5366,6 +5368,8 @@ module.exports = {
   // regression shipped: it threw for every refusal, and `node --check` plus the whole suite
   // stayed green. A page double is enough — the throw happens long before any image work.
   _test: {
+    LEVEL_MATCH,
+    PILL_MODEL_PREFIX,
     beginBackendCapture,
     saveDebugSnapshot,
     maybeRecoverSession,
