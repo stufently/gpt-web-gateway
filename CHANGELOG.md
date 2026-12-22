@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.18.5 — 2026-12-22
+
+2.18.4 was closed without a release.
+
+### Fixed
+
+- The tier label after a model version: "6.2 Pro Extended" was not recognised at all, and
+  "6.2 Extra High" / "6.2 Very high" were read as High — the first word of the tier was stripped
+  as part of the model name. Labels with a model name ("6.2 Sol High", "5.6 Pro High") read as before.
+- The cooldown after a ChatGPT rate limit is armed whatever the case of the wording
+  ("Rate limit exceeded" used to be skipped). A limit of one tier (`tier_limit`) never arms it.
+  Tests: `scripts/test-pill-prefix.js`, `scripts/test-cooldown.js`.
+
 ## 2.18.3 — 2026-12-18
 
 ### Fixed
