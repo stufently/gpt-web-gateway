@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A used-up usage allowance of Standard / High / Extra High is its own error, `reasoning_limit`
+  (HTTP 502, `thinking_mode`, `resets_at` when ChatGPT states it). It used to be `rate_limit`, or a
+  stall timeout, and the global cooldown then blocked `instant` as well. The mode is refused
+  without sending for `TIER_UNAVAILABLE_COOLDOWN_SEC`; `instant` is unaffected and no request is
+  downgraded silently. `/v1/images/status` gains `reasoning_limits` while a mode is closed.
+  Anything not positively recognised — other 429s, "too many requests", unusual activity — still
+  arms the global cooldown. The wording comes from public reports; it has not been seen live yet.
+  Tests: `scripts/test-usage-limit.js`.
+
 ## 2.18.5 — 2026-12-22
 
 2.18.4 was closed without a release.
