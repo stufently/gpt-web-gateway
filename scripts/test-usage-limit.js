@@ -46,7 +46,11 @@ test('other limits, throttles and plain prose are not a reasoning limit', () => 
     assert.equal(detectUsageLimit(`You've reached your limit.\n${pace}`, 'extended'), null, pace);
     assert.equal(detectUsageLimit(`${pace}\nYou've reached your limit.`, 'extended'), null, pace);
   }
-  assert.ok(detectUsageLimit(`60 beats per minute\nThinking\n${NOTICE}`, 'extended'), 'prose elsewhere is not a throttle');
+  const threeLines = "Usage limit reached\nYou've reached your limit.\n10 messages per minute";
+  assert.equal(detectUsageLimit(threeLines, 'extended'), null, 'a pace anywhere in the new text');
+  // Accepted: prose that names a pace hides a real limit. The turn then times out, nothing is re-sent.
+  assert.equal(detectUsageLimit(`60 beats per minute\nThinking\n${NOTICE}`, 'extended'), null, 'accepted miss');
+  assert.ok(detectUsageLimit(`60 beats per minute\n${NOTICE}`, 'extended', { prompt: '60 beats per minute' }), 'a quoted pace is not a throttle');
   assert.ok(detectUsageLimit(`Analyzing the request\n${NOTICE}`, 'extended'), 'a request is not a pace');
 });
 
@@ -65,6 +69,8 @@ test('the first line of a cut tail may be the end of a prompt line and is not a 
   const login = 'Explain this alert: suspicious login attempt';
   assert.ok(detectUsageLimit(`suspicious login attempt\n${NOTICE}`, 'extended', { prompt: login, cut: true }), 'the end of the prompt is not a throttle');
   assert.equal(detectUsageLimit(`${UNUSUAL}\n${NOTICE}`, 'extended', { prompt: login, cut: true }), null, 'a throttle first in the tail still counts');
+  assert.equal(detectUsageLimit("messages per minute\nYou've reached your limit.", 'extended', { cut: true }), null, 'so does a pace');
+  assert.ok(detectUsageLimit(`beats per minute\n${NOTICE}`, 'extended', { prompt: 'Explain 60 beats per minute', cut: true }), 'unless it ends the prompt');
 });
 
 test('an image turn needs a notice that names usage or reasoning', () => {
