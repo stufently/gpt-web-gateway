@@ -21,10 +21,11 @@ const {
   incRequests, incGenerations, incEdits, incError, classifyError, incQueueFull,
   observeDuration, shouldRetryKind,
 } = require('../metrics');
+const { reasoningLimits } = require('../usage-limit');
 
 // Build a structured failure body that augments — but does not break — the legacy
 // `{ error: { message, type, retry_after? } }` contract that skill scripts parse.
-function buildErrorBody({ kind, message, modelMessage, retryAfter, loginBlocker, loginStep }) {
+function buildErrorBody({ kind, message, modelMessage, retryAfter, loginBlocker, loginStep, thinkingMode, resetsAt }) {
   const errObj = { message, type: kind === 'rate_limit' ? 'rate_limit_error' : 'server_error' };
   if (Number.isFinite(retryAfter)) errObj.retry_after = retryAfter;
   const body = {
@@ -39,6 +40,10 @@ function buildErrorBody({ kind, message, modelMessage, retryAfter, loginBlocker,
   // screen or an attempt lockout — instead of grepping it out of `message`.
   if (loginBlocker) body.login_blocker = loginBlocker;
   if (loginStep) body.login_step = loginStep;
+  if (kind === 'reasoning_limit') {
+    body.thinking_mode = thinkingMode || null;
+    body.resets_at = Number.isFinite(resetsAt) ? new Date(resetsAt).toISOString() : null;
+  }
   return body;
 }
 
@@ -425,6 +430,8 @@ function respondWithError(res, startedAt, err) {
     upload_failed: 503,
     // Not 429: that is the global-cooldown path. One tier is out of quota, the service is fine.
     tier_limit: 503,
+    // Not 429 (global cooldown) and not 503 (clients read it as a login failure). Instant works.
+    reasoning_limit: 502,
     page_load_failed: 503,
     // ChatGPT finished the turn without an answer — a bad upstream reply, not a slow one.
     empty_turn: 502,
@@ -440,6 +447,8 @@ function respondWithError(res, startedAt, err) {
     modelMessage: err.modelMessage,
     loginBlocker: err.loginBlocker,
     loginStep: err.loginStep,
+    thinkingMode: err.thinkingMode,
+    resetsAt: err.resetsAt,
   }));
 }
 
@@ -482,7 +491,7 @@ function handleRateLimitError(err) {
   // logging a limit ChatGPT never sent each time. Found by codex.
   if (err.armsCooldown === false) return;
   // One tier out of quota is not a limit on the account; its message quotes the page verbatim.
-  if (err.code === 'tier_limit') return;
+  if (err.code === 'tier_limit' || err.code === 'reasoning_limit') return;
   if (err.message && /rate limit/i.test(err.message)) {
     const parsedMs = parseResetTime(err.message);
     const cooldownMs = parsedMs || RATE_LIMIT_COOLDOWN_MS;
@@ -1224,6 +1233,7 @@ router.get('/v1/images/status', (req, res) => {
   const now = Date.now();
   const rateLimited = rateLimitedUntil > now;
   const poolStatus = pool.status();
+  const closedModes = reasoningLimits.snapshot(now);
   res.json({
     status: rateLimited ? 'rate_limited' : 'ok',
     queue_size: poolStatus.running + poolStatus.waiting,
@@ -1237,6 +1247,8 @@ router.get('/v1/images/status', (req, res) => {
     pacing: turnGate.status(),
     max_batch_n: MAX_BATCH_N,
     batch_metric: totalGenerationsByN,
+    // Additive: `status` stays ok, the service itself is fine and instant is served.
+    ...(closedModes.length && { reasoning_limits: closedModes }),
     ...(rateLimited && {
       rate_limited_until: new Date(rateLimitedUntil).toISOString(),
       retry_after_seconds: Math.ceil((rateLimitedUntil - now) / 1000),

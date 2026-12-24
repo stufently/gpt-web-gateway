@@ -567,7 +567,7 @@ function sha256(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
 }
 
-async function runGate(root, catalog = mutations, { preflight = false, timeout = 30000 } = {}) {
+async function runGate(root, catalog = mutations, { preflight = false, timeout = 30000, targetTimeout = timeout } = {}) {
   const originals = new Map();
   const ids = new Set();
   // Preflight the entire catalogue before writing any file.
@@ -588,9 +588,9 @@ async function runGate(root, catalog = mutations, { preflight = false, timeout =
 
   let activeChild = null;
   // Yield while a target runs so SIGTERM/SIGINT can restore an applied mutation.
-  const run = args => new Promise(resolve => {
+  const run = (args, limit = timeout) => new Promise(resolve => {
     activeChild = execFile(process.execPath, args, {
-      cwd: root, encoding: 'utf8', timeout, killSignal: 'SIGKILL', env: process.env,
+      cwd: root, encoding: 'utf8', timeout: limit, killSignal: 'SIGKILL', env: process.env,
     }, (error, stdout, stderr) => {
       activeChild = null;
       resolve({ stdout, stderr, signal: error?.signal,
@@ -653,7 +653,7 @@ async function runGate(root, catalog = mutations, { preflight = false, timeout =
         if (syntax.error || syntax.status !== 0) {
           detail = `invalid syntax/check: ${syntax.error || syntax.stderr}`;
         } else {
-          const result = await run(testArgs(mutation));
+          const result = await run(testArgs(mutation), targetTimeout);
           const output = `${result.stdout || ''}\n${result.stderr || ''}`;
           // Only a real node:test assertion counts. A printed "AssertionError",
           // module-load error, cancellation, timeout or signal is not a kill.

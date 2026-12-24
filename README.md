@@ -167,6 +167,34 @@ Two limits worth knowing:
 
 Set `TIER_FALLBACK_PRO=off` to disable the downgrade entirely.
 
+### When the reasoning allowance runs out
+
+Standard, High and Extra High (`standard` / `extended` / `extra_high`) draw on a usage
+allowance; Instant does not. When ChatGPT says that allowance is used up, the request fails with
+its own kind and nothing is downgraded behind the caller's back:
+
+```json
+{
+  "ok": false,
+  "error_kind": "reasoning_limit",
+  "should_retry": false,
+  "thinking_mode": "extended",
+  "resets_at": "2026-12-26T09:00:00.000Z",
+  "model_message": "ChatGPT's own wording"
+}
+```
+
+- HTTP 502. `resets_at` is `null` when ChatGPT named no time or only a calendar date.
+- No global cooldown: `instant` keeps being served, in a new chat unless you pass a
+  `conversation_id`. Retrying in `instant` is the caller's decision.
+- The same mode is refused without sending anything for `TIER_UNAVAILABLE_COOLDOWN_SEC` (or until
+  the reset, if sooner), then tried again. `GET /v1/images/status` lists such modes in
+  `reasoning_limits`; its `status` stays `ok`.
+- Only a text positively recognised as a usage limit counts. Any other 429, "too many requests"
+  and the unusual-activity notice remain `rate_limit` and arm the global cooldown.
+- A `TIER_FALLBACK_*` chain configured for these modes still applies when the menu shows the tier
+  as unavailable before sending, and is reported in `applied.thinking_fallback` as before.
+
 ### Multi-turn conversations (`conversation_id`)
 
 Text responses from `/v1/chat/completions` and `/v1/responses` always include a
@@ -247,6 +275,7 @@ Every endpoint returns a uniform error shape:
 | 429 | `rate_limit` | false — wait `Retry-After` |
 | 429 | `queue_full` | true |
 | 500 | `server_error` | true |
+| 502 | `reasoning_limit` | false — the usage allowance of the requested reasoning mode is used up; `instant` works |
 | 502 | `no_new_image` | true — an image was detected but no new one appeared in the reply within `IMAGE_RESULT_WAIT_SEC`; the uploaded input is never returned in its place |
 | 503 | `login_failed` / `upload_failed` / `page_load_failed` | true |
 | 504 | `timeout` | true |

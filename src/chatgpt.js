@@ -19,6 +19,9 @@ const { trimConversationData } = require('./lib/conversation-trim');
 // local `progress` indicator object inside waitAndExtractImage.
 const { progress: liveness } = require('./progress');
 const { detectUnusualActivity, unusualActivityError } = require('./unusual-activity');
+const {
+  REASONING_MODES, isUsageLimitText, detectUsageLimit, detectUsageLimitBody, reasoningLimits, reasoningLimitError,
+} = require('./usage-limit');
 const fs = require('fs');
 const crypto = require('crypto');
 
@@ -419,6 +422,8 @@ function onBackendResponse(slot, p, response) {
       if (status >= 200 && status < 300) cap.postAccepted = true;
       if (status < 200 || status >= 300 || !ct.includes('text/event-stream')) {
         const failure = { status, contentType: ct, snippet: '' };
+        let bodyRead;
+        failure.bodyRead = new Promise(resolve => { bodyRead = resolve; });
         cap.postFailure = failure;
         let timer;
         let body = null;
@@ -428,8 +433,14 @@ function onBackendResponse(slot, p, response) {
             new Promise(resolve => { timer = setTimeout(() => resolve(null), 5000); }),
           ]);
         } catch {} finally { clearTimeout(timer); }
+        bodyRead(); // waiters resume after the snippet below is set
         if (p !== slot.page) return;
-        if (body !== null) failure.snippet = String(body).replace(/\s+/g, ' ').trim().slice(0, 300);
+        if (body !== null) {
+          const whole = String(body).replace(/\s+/g, ' ').trim();
+          failure.snippet = whole.slice(0, 300);
+          // Classified whole or not at all; a longer body is an HTML page, not a limit notice.
+          failure.body = whole.length <= 4000 ? whole : '';
+        }
         console.log(`[backend-read] slot=${slot.id} conversation POST status=${status} ct=${ct} body=${body === null ? '<unread>' : JSON.stringify(failure.snippet)}`);
         return;
       }
@@ -459,12 +470,35 @@ function streamOpen(capture) {
   return !!(capture && capture.openStreams > 0);
 }
 
+// Which limit a 429 reports is written in its body, and the body is read after the headers are
+// published. Reasoning modes wait for it (bounded by the 5 s read timeout); Instant has nothing
+// to tell apart and keeps failing at once.
+async function settlePostFailure(capture) {
+  const failure = capture?.postFailure;
+  if (failure?.status === 429 && failure.bodyRead && capture.thinkingMode && capture.thinkingMode !== 'instant') {
+    await failure.bodyRead;
+  }
+}
+
 function throwBackendPostFailure(capture, onSubmitted = null) {
   const failure = capture?.postFailure;
   if (!failure || (failure.status >= 200 && failure.status < 300)) return;
   // A refused POST still left the browser: do not classify it as a safe
   // pre-submit retry when no user bubble appeared in the DOM.
   if (onSubmitted) onSubmitted();
+  if (failure.status === 429) {
+    const mode = capture.thinkingMode;
+    const usage = detectUsageLimitBody(failure.body, { pro: mode === 'pro' });
+    if (usage && mode === 'pro') {
+      tierAvailability.noteUnavailable('pro', 'quota-banner', { stickyAfter: 1 });
+      const limit = new Error('ChatGPT reported the pro tier limit for this account');
+      limit.code = 'tier_limit';
+      limit.modelMessage = usage.text.slice(0, 300);
+      throw limit;
+    }
+    // The whole body, not just the message: the reset may be a separate field.
+    if (usage && REASONING_MODES.has(mode)) throw reasoningLimitError(mode, reasoningLimits.note(mode, failure.body));
+  }
   const err = new Error(`ChatGPT conversation POST ${failure.status}${failure.status === 429 ? ' rate limit' : ''}: ${failure.snippet}`);
   err.code = failure.status === 429 ? 'rate_limit' : 'server_error';
   if (failure.status === 429) err.modelMessage = failure.snippet;
@@ -1935,6 +1969,7 @@ async function waitAndExtractText(p, beforeState = { assistantCount: 0, lastAssi
   };
 
   while (true) {
+    await settlePostFailure(capture);
     throwBackendPostFailure(capture);
     if (capture) {
       // Raw SSE chunks of this turn (reasoning included) are live progress even while the
@@ -2046,6 +2081,19 @@ async function waitAndExtractText(p, beforeState = { assistantCount: 0, lastAssi
           err.code = 'tier_limit';
           err.modelMessage = limit.text;      // ChatGPT's own wording, verbatim
           throw err;
+        }
+        // Same situation for Standard / High / Extra High, under the same guards.
+        const usage = detectUsageLimit(state.bodyTail || '', options.thinkingMode, {
+          prompt: options.prompt,
+          seen: beforeState.bodyTail,
+          cut: (state.bodyTail || '').length >= 1000,
+        });
+        if (usage) {
+          await saveDebugSnapshot(p, 'reasoning_limit').catch(() => {});
+          // A 429 that arrived while the page was being read outranks the banner.
+          await settlePostFailure(capture);
+          throwBackendPostFailure(capture);
+          throw reasoningLimitError(usage.mode, reasoningLimits.note(usage.mode, usage.text));
         }
       }
 
@@ -2229,6 +2277,7 @@ async function waitAndExtractText(p, beforeState = { assistantCount: 0, lastAssi
       markSessionDegraded(`text turn stalled: no page progress for ${Math.round((Date.now() - lastProgressAt) / 1000)}s`, slotOf(p));
       logStallBackend(slotOf(p), capture);
       await saveDebugSnapshot(p, 'text_stalled').catch(() => {});
+      await settlePostFailure(capture);
       throwBackendPostFailure(capture);
       const err = new Error(`ChatGPT page showed no progress for ${Math.round(stallWindowMs / 1000)}s after submit`);
       err.code = 'timeout';
@@ -2729,13 +2778,14 @@ async function waitAndExtractImage(p, beforeState = { imageIds: [], largeImages:
   }
   if (result_type !== 'success') {
     let limitText = '';
+    let limitTail = '';
     if (result_type === 'limit') {
-      limitText = await p.evaluate(() => {
-        const text = document.body.innerText || '';
-        const idx = text.toLowerCase().indexOf('limit');
-        if (idx >= 0) return text.slice(Math.max(0, idx - 100), idx + 200);
-        return text.slice(-300);
-      }).catch(() => '');
+      const text = await p.evaluate(() => document.body.innerText || '').catch(() => '');
+      const idx = text.toLowerCase().indexOf('limit');
+      limitText = idx >= 0 ? text.slice(Math.max(0, idx - 100), idx + 200) : text.slice(-300);
+      // The first "limit" may be a word of the prompt; a notice is at the end, where
+      // imageOutcomePredicate looks for it (same 500 characters as beforeState.tailText).
+      limitTail = text.slice(-500);
       console.log('[rate-limit] ChatGPT limit text:', limitText);
     }
     // Capture the verbatim refusal text (last assistant turn preferred, body tail
@@ -2757,6 +2807,10 @@ async function waitAndExtractImage(p, beforeState = { imageIds: [], largeImages:
     let limitKind = 'rate_limit';
     if (result_type === 'limit') {
       const tierLimit = detectTierLimit(limitText || '', context.thinkingMode);
+      const usage = tierLimit ? null : detectUsageLimit(limitTail, context.thinkingMode, {
+        prompt: context.prompt, seen: beforeState.tailText, image: true, cut: limitTail.length >= 500,
+      });
+      if (usage) throw reasoningLimitError(usage.mode, reasoningLimits.note(usage.mode, usage.text));
       if (tierLimit) {
         limitKind = 'tier_limit';
         tierAvailability.noteUnavailable(tierLimit.tier, 'quota-banner', { stickyAfter: 1, slotId: slotOf(p).id });
@@ -3127,7 +3181,7 @@ async function typeLines(text, typeSegment, pressNewline) {
 // sent so a failure in the settle window is not retried into a duplicate submission.
 // timing (optional): gets `inputMs` — time spent putting the prompt into the composer — even
 // when the call throws, so a caller retrying the turn can count every attempt's input.
-async function typeAndSubmit(p, text, preserveAttachments = false, onSubmitted = null, timing = null, capture = null) {
+async function typeAndSubmit(p, text, preserveAttachments = false, onSubmitted = null, timing = null, capture = null, limitScope = {}) {
   console.log('Typing prompt...');
   await dismissModals(p);
   const textareaLocator = p.locator(COMPOSER_VISIBLE_SEL);
@@ -3275,6 +3329,7 @@ async function typeAndSubmit(p, text, preserveAttachments = false, onSubmitted =
   const submitDeadline = Date.now() + 12000;
   let submitted = false;
   while (Date.now() < submitDeadline) {
+    await settlePostFailure(capture);
     throwBackendPostFailure(capture, onSubmitted);
     if (capture?.postAccepted) { submitted = true; break; }
     const turnsNow = await countUserTurns();
@@ -3288,6 +3343,7 @@ async function typeAndSubmit(p, text, preserveAttachments = false, onSubmitted =
     }
     await p.waitForTimeout(500).catch(() => {});
   }
+  await settlePostFailure(capture);
   throwBackendPostFailure(capture, onSubmitted);
   if (capture?.postAccepted) submitted = true;
   if (!submitted) {
@@ -3298,8 +3354,16 @@ async function typeAndSubmit(p, text, preserveAttachments = false, onSubmitted =
     if (unusual) {
       console.log(`[rate-limit] ChatGPT unusual-activity notice on submit: ${unusual.text}`);
       await saveDebugSnapshot(p, 'unusual_activity').catch(() => {});
+      await settlePostFailure(capture);
       throwBackendPostFailure(capture, onSubmitted);
       if (!capture?.postAccepted) throw unusualActivityError(unusual.text);
+    }
+    // A used-up reasoning allowance can refuse the send as well; the session is fine.
+    const usage = unusual ? null : detectUsageLimit(String(uiError || '').replace(/ \| /g, '\n'), limitScope.thinkingMode, { prompt: text, image: limitScope.image });
+    if (usage) {
+      await settlePostFailure(capture);
+      throwBackendPostFailure(capture, onSubmitted);
+      if (!capture?.postAccepted) throw reasoningLimitError(usage.mode, reasoningLimits.note(usage.mode, usage.text));
     }
     markSessionDegraded('prompt submit not confirmed in 12s', slotOf(p));
     await saveDebugSnapshot(p, 'submit_unconfirmed').catch(() => {});
@@ -3308,6 +3372,7 @@ async function typeAndSubmit(p, text, preserveAttachments = false, onSubmitted =
     err.code = 'page_load_failed';
     if (uiError) err.modelMessage = uiError;
     // Diagnostics yield to response hooks too: the POST may have completed meanwhile.
+    await settlePostFailure(capture);
     throwBackendPostFailure(capture, onSubmitted);
     if (!capture?.postAccepted) throw err;
   }
@@ -4142,6 +4207,11 @@ async function applyLevel(p, targetLevel) {
 // loop below decides both which tier the caller is billed for and whether the session gets
 // torn down, and neither can be exercised through a DOM stub — every real step is a
 // page.evaluate over ChatGPT's own markup.
+// Narrower than LIMIT_HINT_RE: "upgrade" / "unavailable" describe the plan, not a used-up limit.
+function menuReportsLimit(itemText) {
+  return isUsageLimitText(itemText) || /\blimit reached\b|\b(?:reached|hit|used up|exceeded)\b[^.\n]{0,60}\blimit\b|\bresets?\b|лимит[^.\n]{0,40}(?:исчерпан|достигнут)/i.test(itemText || '');
+}
+
 async function setThinkingMode(p, modeOrEnabled, deps = {}) {
   const readPill = deps.readPill || readPillLevel;
   const tryLevel = deps.applyLevel || applyLevel;
@@ -4154,6 +4224,9 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
   // Pro has its own quota and it runs out; without a downgrade the caller got whatever level
   // the pill happened to show, which is nobody's deliberate choice.
   const chain = fallbackChainFor(requestedMode, env);
+  // Out of allowance as of a few minutes ago: refuse before touching the composer.
+  const knownLimit = reasoningLimits.active(requestedMode);
+  if (knownLimit) throw reasoningLimitError(requestedMode, knownLimit, { sent: false });
   // A tier known to be unavailable is skipped outright — no point paying ~3 s of opening the
   // menu and failing per request for the whole cooldown. The LAST hop is never skipped: there
   // is nothing below it, so it must be attempted even if it just failed.
@@ -4205,6 +4278,11 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     const mode = attempts[i];
     effectiveMode = mode;
     targetLevel = MODE_TO_LEVEL[mode];
+
+    // Any hop (e.g. Pro → Extra High) may be a mode known to be used up — even when the pill
+    // already shows it, which it keeps doing after the allowance runs out.
+    const hopLimit = reasoningLimits.active(mode);
+    if (hopLimit) throw reasoningLimitError(mode, hopLimit, { sent: false });
 
     // Two slider positions can share an effort word ("6.2 Sol Medium" / "6.3 Astra Medium"),
     // and the pill matcher sees only the effort — so the pill must also agree with the
@@ -4267,6 +4345,12 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     //   click-not-applied — a routine Playwright/UI transient: never memoize.
     const strikesNeeded = STICKY_AFTER[reason] ?? Infinity;
     tierAvailability.noteUnavailable(mode, reason, { stickyAfter: strikesNeeded, env, slotId: menuSlot.id });
+    // The menu itself says the allowance is used up and there is nothing lower to run on. Sending
+    // anyway would run the turn on whatever the pill shows — a silent downgrade.
+    if (isLast && attempt.disabled && REASONING_MODES.has(mode) && menuReportsLimit(attempt.itemText)) {
+      menuSlot.menuFailures = 0;
+      throw reasoningLimitError(mode, reasoningLimits.note(mode, attempt.itemText, { env }), { sent: false });
+    }
     if (isLast) break;
     // Why the REQUESTED tier was left — a later hop's reason (Extra High "not-offered" after a
     // Pro "quota") must not overwrite it.
@@ -4936,7 +5020,7 @@ async function generateImage(prompt, options = {}) {
   const preserveAttachments = isFirstTurn && referencesAttached > 0;
   let echo = preserveAttachments ? await buildUploadEcho(p, options.references) : null;
   if (typeof options.beforeSubmit === 'function') await options.beforeSubmit();
-  await typeAndSubmit(p, finalPrompt, preserveAttachments);
+  await typeAndSubmit(p, finalPrompt, preserveAttachments, null, null, null, { thinkingMode: thinkingState.mode, image: true });
   echo = await snapshotSentImages(p, beforeState, echo);
   const result = await waitAndExtractImage(p, beforeState, {
     prompt,
@@ -4998,7 +5082,7 @@ async function editImage(prompt, imageInput, options = {}) {
   const beforeState = await captureConversationState(p);
   let echo = await buildUploadEcho(p, [imageInput, ...refs]);
   if (typeof options.beforeSubmit === 'function') await options.beforeSubmit();
-  await typeAndSubmit(p, finalPrompt, true);
+  await typeAndSubmit(p, finalPrompt, true, null, null, null, { thinkingMode: thinkingState.mode, image: true });
   echo = await snapshotSentImages(p, beforeState, echo);
   const result = await waitAndExtractImage(p, beforeState, {
     prompt,
@@ -5094,6 +5178,7 @@ async function completeText(prompt, options = {}) {
       //     stale.
       await primeMainWorld(p);
       const capture = beginBackendCapture(slot); // null unless READ_VIA_BACKEND_API=1
+      if (capture) capture.thinkingMode = thinkingState.mode || thinkingMode;
       // Mark submitted at the confirmed-send instant (inside typeAndSubmit), not just on
       // return — a failure in its trailing settle wait must still count as submitted so we
       // never retry into a duplicate send. The post-call assignment is a backstop.
@@ -5108,7 +5193,8 @@ async function completeText(prompt, options = {}) {
         throw late;
       }
       try {
-        await typeAndSubmit(p, prompt, false, () => { submitted = true; }, timing, capture);
+        await typeAndSubmit(p, prompt, false, () => { submitted = true; }, timing, capture,
+          { thinkingMode: thinkingState.mode || thinkingMode });
       } finally {
         inputSpentMs += timing.inputMs || 0;
       }

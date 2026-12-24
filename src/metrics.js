@@ -22,6 +22,10 @@ const counters = {
     // that kind arms a global cooldown that blocks every endpoint for 30 min, while this
     // affects exactly one tier — a retry succeeds immediately on the fallback tier.
     tier_limit: 0,
+    // The usage limit of a reasoning mode (Standard / High / Extra High) is used up. Same reason
+    // not to be `rate_limit`: instant is unaffected. Not retryable as is — the same mode is
+    // refused again until the reset; the caller decides whether instant is good enough.
+    reasoning_limit: 0,
     // The prompt is too long for the only input path that keeps attachments / a composer
     // token (per-key typing). Deterministic for that input: not retried, not an infra failure.
     prompt_too_long: 0,
@@ -45,7 +49,7 @@ const DURATION_BUCKETS = [5, 10, 20, 30, 60, 90, 120, 180, 240, 300];
 const DURATION_LABELS = [
   'success', 'refused', 'policy_violation', 'rate_limit', 'login_failed',
   'timeout', 'server_error', 'queue_full', 'upload_failed', 'page_load_failed',
-  'conversation_not_found', 'tier_limit', 'prompt_too_long', 'empty_turn', 'no_new_image',
+  'conversation_not_found', 'tier_limit', 'reasoning_limit', 'prompt_too_long', 'empty_turn', 'no_new_image',
 ];
 
 function makeHistogramSeries() {
@@ -114,7 +118,7 @@ function shouldRetryKind(kind) {
     case 'no_new_image':
       return true;
     default:
-      return false; // refused, policy_violation, rate_limit, invalid_request, unknown
+      return false; // refused, policy_violation, rate_limit, reasoning_limit, invalid_request, unknown
   }
 }
 
