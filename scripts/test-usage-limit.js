@@ -90,7 +90,8 @@ test('a 429 body is a usage limit only when it says so', () => {
     '{"detail":"You have reached your request limit of 10 requests every minute"}', '{"detail":"You have reached your limit of 5 messages every 10 minutes"}',
     '{"detail":"You have reached your Pro limit"}',
     '{"detail":{"message":"You\'ve reached your limit. Please slow down.","code":"too_many_requests"}}', '{"detail":"You\'ve reached your limit. Please slow down."}',
-    '{"code":"some_new_code","detail":"You\'ve reached your limit."}', '{"code":"model_cap_exceeded","detail":"You\'ve reached your limit of 10 requests a minute"}']) {
+    '{"code":"some_new_code","detail":"You\'ve reached your limit."}', '{"code":"model_cap_exceeded","detail":"Try later","error":{"code":"some_new_code"}}',
+    '{"code":"usage_limit_reached","detail":"Unusual\\ractivity"}', '{"code":"usage_limit_reached","detail":"Unusual\\tactivity"}', '{"code":"model_cap_exceeded","detail":"You\'ve reached your limit of 10 requests a minute"}']) {
     assert.equal(detectUsageLimitBody(body), null, String(body));
   }
   // Beside a quota code too. Accepted: an allowance counted in requests arms the global cooldown.
@@ -113,6 +114,7 @@ test('an image turn reads the notice from the end of the page, not around the fi
   assert.equal((await run(`${prompt}\n${NOTICE}`)).code, 'reasoning_limit');
   assert.equal((await run(`${prompt}\nYou've reached your image creation limit`)).code, 'rate_limit');
   assert.equal((await run(`${prompt}\n${NOTICE}\nToo many requests`)).code, 'rate_limit');
+  assert.equal((await run(`${prompt}\nYou've reached your limit`)).code, 'rate_limit', 'most likely the image allowance');
   assert.equal((await run(`${NOTICE}\nNew picture\nYou've reached your image creation limit`, NOTICE)).code, 'rate_limit', 'an old notice does not count');
 });
 
@@ -147,6 +149,14 @@ test('the memo is short, per mode, and off with a zero cooldown', () => {
   assert.equal(reasoningLimits.active('standard', now), null);
 });
 
+test('the status names the refusal window, not the reset, and drops an expired one', () => {
+  const now = 1e12;
+  reasoningLimits.note('extended', NOTICE, { env: {}, now });
+  assert.deepEqual(reasoningLimits.snapshot(now), [{ thinking_mode: 'extended',
+    refused_until: new Date(now + 900e3).toISOString(), resets_at: new Date(now + 3 * 3600e3).toISOString() }]);
+  assert.deepEqual(reasoningLimits.snapshot(now + 901e3), []);
+});
+
 test('the error is its own kind: not retryable, not infra, no cooldown wording', () => {
   const err = reasoningLimitError('extended', reasoningLimits.note('extended', NOTICE));
   assert.equal(classifyError(err.message, err.code), 'reasoning_limit');
@@ -179,6 +189,15 @@ test('a disabled menu item that names the limit fails instead of sending on anot
   reasoningLimits.note('extra_high', NOTICE);
   await assert.rejects(run('pro', 'x', { TIER_FALLBACK_PRO: 'extra_high', TIER_FALLBACK_EXTRA_HIGH: 'extended' }, 'veryhigh'), (e) =>
     e.code === 'reasoning_limit' && e.thinkingMode === 'extra_high');
+  // The requested mode itself, skipped as unavailable: no silent downgrade to its fallback.
+  const { tierAvailability } = require('../src/chatgpt-tiers');
+  tierAvailability._reset();
+  reasoningLimits._reset();
+  reasoningLimits.note('extended', NOTICE);
+  tierAvailability.markUnavailable('extended', 'quota');
+  await assert.rejects(run('extended', 'x', { TIER_FALLBACK_EXTENDED: 'standard' }, 'medium'), (e) =>
+    e.code === 'reasoning_limit' && e.thinkingMode === 'extended');
+  tierAvailability._reset();
   reasoningLimits._reset();
   assert.equal((await run('extended', 'Upgrade to unlock')).verified, false, 'a plan restriction stays what it was');
 });
@@ -196,7 +215,7 @@ function request(port, method, path, body) {
   });
 }
 
-const LEVEL = { instant: 'instant', standard: 'medium', extended: 'high', extra_high: 'veryhigh' };
+const LEVEL = { instant: 'instant', standard: 'medium', extended: 'high', extra_high: 'veryhigh', pro: 'pro' };
 // The page behaves as ChatGPT would: every mode but instant is refused in the given way.
 async function served(refusal, fn) {
   const env = { MAX_CONCURRENT_JOBS: '1', MIN_JOB_GAP_SEC: '0', MIN_TURN_STAGGER_SEC: '0', TIER_FALLBACK_EXTRA_HIGH: 'off' };
@@ -214,7 +233,10 @@ async function served(refusal, fn) {
       const code = String(fn_);
       if (code.includes('captionSrc') && arg?.matchers) return { level: LEVEL[state.mode], pillText: LEVEL[state.mode] };
       if (state.mode !== 'instant' && p.sends) {
-        if (refusal.banner && code.includes('[role="alert"]')) return refusal.banner;
+        if (refusal.banner && code.includes('[role="alert"]')) {
+          if (refusal.onBanner) { p.emit('response', response(refusal.onBanner)); await flush(); }
+          return refusal.banner;
+        }
         if (refusal.tail && code.includes('assistantCount: assistantMessages.length')) {
           if (refusal.late) { // the POST is refused while the page is being read
             p.emit('response', response({ status: 429, ct: 'application/json', text: async () => refusal.late }));
@@ -254,6 +276,7 @@ const CAP_BODY = '{"detail":{"message":"You\'ve reached the current usage cap.",
 for (const [name, refusal, seconds] of [
   ['notice in place of the answer', { tail: NOTICE }, 3 * 3600],
   ['429 on the conversation POST', { body: CAP_BODY }, 7200],
+  ['429 whose body arrives late', { body: CAP_BODY, text: () => new Promise((resolve) => { setTimeout(() => resolve(CAP_BODY), 50); }) }, 7200],
   ['banner over an unsent prompt', { banner: NOTICE }, 3 * 3600],
 ]) {
   for (const mode of EXPENSIVE) {
@@ -298,6 +321,8 @@ for (const [name, refusal] of [
   ['unusual activity', { tail: UNUSUAL }],
   ['unusual activity next to a limit', { tail: `${NOTICE}\n${UNUSUAL}` }],
   ['429 arriving while the page shows a limit', { tail: NOTICE, late: '{"detail":"Too many requests"}' }],
+  ['429 arriving while the banner is read', { banner: NOTICE, onBanner: { status: 429, ct: 'application/json', text: async () => '{"detail":"Too many requests"}' } }],
+  ['429 with a throttle at the end of an overlong body', { body: `{"detail":"You've reached your usage limit. ${'x'.repeat(5000)} Too many requests"}` }],
   ['429 asking to slow down', { body: '{"detail":{"message":"You\'ve reached your limit. Please slow down.","code":"too_many_requests"}}' }],
   ['429 too many requests', { body: '{"detail":"Too many requests"}' }],
   ['429 naming the throttle past the logged snippet', { body: `{"detail":"You've reached your usage limit. ${'x'.repeat(300)} Too many requests"}` }],
@@ -315,3 +340,61 @@ for (const [name, refusal] of [
     });
   });
 }
+
+test('a Pro 429 naming the limit is a tier limit: no cooldown, the memo is set', async () => {
+  const { tierAvailability } = require('../src/chatgpt-tiers');
+  tierAvailability._reset();
+  try {
+    await served({ body: '{"detail":"You have reached your Pro limit"}' }, async ({ ask, status, until }) => {
+      const res = await ask('pro');
+      assert.equal(res.status, 503, res.text);
+      assert.equal(JSON.parse(res.text).error_kind, 'tier_limit');
+      assert.equal(until(), 0, 'no global cooldown');
+      assert.equal(tierAvailability.isCoolingDown('pro'), true);
+      assert.equal((await status()).reasoning_limits, undefined);
+    });
+  } finally { tierAvailability._reset(); }
+});
+
+test('a POST accepted while the banner is read wins over the banner', async () => {
+  await served({ banner: NOTICE, onBanner: { status: 200 } }, async ({ ask, status }) => {
+    const res = await ask('extended');
+    assert.equal(res.status, 200, res.text);
+    assert.equal((await status()).reasoning_limits, undefined);
+  });
+});
+
+test('a text turn subtracts the page before it and the cut end of its prompt', async () => {
+  for (const [bodyTail, seen, prompt] of [
+    [`old\n${NOTICE}`, `old\n${NOTICE}`, 'hi'],
+    [`${NOTICE}\n${'x'.repeat(1000)}`, '', `Translate this: ${NOTICE}`],
+  ]) {
+    await fixture({}, async ({ chat, page }) => {
+      const p = page();
+      const evaluate = p.evaluate.bind(p);
+      p.evaluate = async (fn, arg) => (String(fn).includes('assistantCount: assistantMessages.length')
+        ? { assistantCount: 0, lastAssistantText: '', bodyTail } : evaluate(fn, arg));
+      await assert.rejects(chat._test.waitAndExtractText(p, { assistantCount: 0, lastAssistantText: '', bodyTail: seen },
+        { thinkingMode: 'extended', prompt }), (e) => e.code === 'timeout');
+    });
+  }
+});
+
+test('a bare limit banner on an image send is not a reasoning limit', async () => {
+  for (const send of [(chat) => chat.generateImage('x', { thinkingMode: 'extended' }), (chat) => chat.editImage('x', null, { thinkingMode: 'extended' })]) {
+    for (const [banner, code] of [["You've reached your limit", 'page_load_failed'], [NOTICE, 'reasoning_limit']]) {
+      reasoningLimits._reset();
+      await fixture({}, async ({ chat, page, queue }) => {
+        const p = page({ unconfirmed: true });
+        p.keyboard.type = async (text) => { p.composer += text; };
+        const evaluate = p.evaluate.bind(p);
+        p.evaluate = async (fn, arg) => {
+          if (String(fn).includes('captionSrc') && arg?.matchers) return { level: 'high', pillText: 'high' };
+          return String(fn).includes('[role="alert"]') ? banner : evaluate(fn, arg);
+        };
+        queue.push(p);
+        await assert.rejects(send(chat), (e) => e.code === code);
+      });
+    }
+  }
+});
