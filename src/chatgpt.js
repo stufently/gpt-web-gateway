@@ -2090,6 +2090,9 @@ async function waitAndExtractText(p, beforeState = { assistantCount: 0, lastAssi
         });
         if (usage) {
           await saveDebugSnapshot(p, 'reasoning_limit').catch(() => {});
+          // A 429 that arrived while the page was being read outranks the banner.
+          await settlePostFailure(capture);
+          throwBackendPostFailure(capture);
           throw reasoningLimitError(usage.mode, reasoningLimits.note(usage.mode, usage.text));
         }
       }
@@ -2775,13 +2778,14 @@ async function waitAndExtractImage(p, beforeState = { imageIds: [], largeImages:
   }
   if (result_type !== 'success') {
     let limitText = '';
+    let limitTail = '';
     if (result_type === 'limit') {
-      limitText = await p.evaluate(() => {
-        const text = document.body.innerText || '';
-        const idx = text.toLowerCase().indexOf('limit');
-        if (idx >= 0) return text.slice(Math.max(0, idx - 100), idx + 200);
-        return text.slice(-300);
-      }).catch(() => '');
+      const text = await p.evaluate(() => document.body.innerText || '').catch(() => '');
+      const idx = text.toLowerCase().indexOf('limit');
+      limitText = idx >= 0 ? text.slice(Math.max(0, idx - 100), idx + 200) : text.slice(-300);
+      // The first "limit" may be a word of the prompt; a notice is at the end, where
+      // imageOutcomePredicate looks for it (same 500 characters as beforeState.tailText).
+      limitTail = text.slice(-500);
       console.log('[rate-limit] ChatGPT limit text:', limitText);
     }
     // Capture the verbatim refusal text (last assistant turn preferred, body tail
@@ -2803,7 +2807,9 @@ async function waitAndExtractImage(p, beforeState = { imageIds: [], largeImages:
     let limitKind = 'rate_limit';
     if (result_type === 'limit') {
       const tierLimit = detectTierLimit(limitText || '', context.thinkingMode);
-      const usage = tierLimit ? null : detectUsageLimit(limitText || '', context.thinkingMode, { prompt: context.prompt, image: true });
+      const usage = tierLimit ? null : detectUsageLimit(limitTail, context.thinkingMode, {
+        prompt: context.prompt, seen: beforeState.tailText, image: true, cut: limitTail.length >= 500,
+      });
       if (usage) throw reasoningLimitError(usage.mode, reasoningLimits.note(usage.mode, usage.text));
       if (tierLimit) {
         limitKind = 'tier_limit';

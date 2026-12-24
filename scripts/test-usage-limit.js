@@ -56,6 +56,7 @@ test('other limits, throttles and plain prose are not a reasoning limit', () => 
 
 test('prompt echo and notices from before the turn are subtracted as whole lines', () => {
   assert.equal(detectUsageLimit(`hi\n${NOTICE}`, 'extended', { prompt: `hi\n${NOTICE}` }), null);
+  assert.equal(detectUsageLimit(`Translate:\n${NOTICE}`, 'extended', { prompt: `Translate:\r${NOTICE}` }), null, 'CR ends a line, as in the composer');
   assert.equal(detectUsageLimit(`old\n${NOTICE}`, 'extended', { seen: `old\n${NOTICE}` }), null);
   assert.ok(detectUsageLimit(`explain: ${NOTICE}\n${NOTICE}`, 'extended', { prompt: `explain: ${NOTICE}` }));
   assert.ok(detectUsageLimit(`${UNUSUAL}\n${NOTICE}`, 'extended', { prompt: UNUSUAL }), 'a quoted throttle is not a throttle');
@@ -87,9 +88,30 @@ test('a 429 body is a usage limit only when it says so', () => {
     '{"code":"usage_limit_reached","detail":"Слишком много запросов"}', '{"code":"usage_limit_reached","detail":"You are going too fast"}',
     '{"code":"usage_limit_reached","detail":"Unusual\\nactivity coming from your system"}', '{"code":"usage_limit_reached","detail":"Unusual\\u0020activity"}',
     '{"detail":"You have reached your request limit of 10 requests every minute"}', '{"detail":"You have reached your limit of 5 messages every 10 minutes"}',
-    '{"detail":"You have reached your Pro limit"}']) {
+    '{"detail":"You have reached your Pro limit"}',
+    '{"detail":{"message":"You\'ve reached your limit. Please slow down.","code":"too_many_requests"}}', '{"detail":"You\'ve reached your limit. Please slow down."}',
+    '{"code":"some_new_code","detail":"You\'ve reached your limit."}', '{"code":"model_cap_exceeded","detail":"You\'ve reached your limit of 10 requests a minute"}']) {
     assert.equal(detectUsageLimitBody(body), null, String(body));
   }
+  // With ChatGPT's own quota code, "requests" is only the unit the allowance is counted in.
+  assert.ok(detectUsageLimitBody('{"detail":{"message":"You\'ve reached your weekly limit of 100 requests for Thinking.","code":"model_cap_exceeded"}}'));
+});
+
+test('an image turn reads the notice from the end of the page, not around the first "limit"', async () => {
+  const { _test } = require('../src/chatgpt');
+  const run = (innerText, tailText = '') => {
+    const page = {
+      waitForFunction: async () => ({ jsonValue: async () => 'limit' }),
+      evaluate: async (fn) => new Function('document', `return (${fn})()`)({ body: { innerText } }),
+    };
+    return _test.waitAndExtractImage(page, { tailText }, { thinkingMode: 'extended', prompt: 'x' }).then(() => null, (e) => e);
+  };
+  const prompt = `Draw a road without speed limits. ${'Trees. '.repeat(200)}`;
+  assert.equal((await run(`${prompt}\nВы достигли лимита использования режима High`)).code, 'reasoning_limit');
+  assert.equal((await run(`${prompt}\n${NOTICE}`)).code, 'reasoning_limit');
+  assert.equal((await run(`${prompt}\nYou've reached your image creation limit`)).code, 'rate_limit');
+  assert.equal((await run(`${prompt}\n${NOTICE}\nToo many requests`)).code, 'rate_limit');
+  assert.equal((await run(`${NOTICE}\nNew picture\nYou've reached your image creation limit`, NOTICE)).code, 'rate_limit', 'an old notice does not count');
 });
 
 test('the 429 body of a Pro turn may name Pro', () => {
@@ -192,6 +214,10 @@ async function served(refusal, fn) {
       if (state.mode !== 'instant' && p.sends) {
         if (refusal.banner && code.includes('[role="alert"]')) return refusal.banner;
         if (refusal.tail && code.includes('assistantCount: assistantMessages.length')) {
+          if (refusal.late) { // the POST is refused while the page is being read
+            p.emit('response', response({ status: 429, ct: 'application/json', text: async () => refusal.late }));
+            await flush();
+          }
           return { assistantCount: 0, lastAssistantText: '', bodyTail: `hello\n${refusal.tail}` };
         }
       }
@@ -269,6 +295,8 @@ test('a streaming request gets the same error', async () => {
 for (const [name, refusal] of [
   ['unusual activity', { tail: UNUSUAL }],
   ['unusual activity next to a limit', { tail: `${NOTICE}\n${UNUSUAL}` }],
+  ['429 arriving while the page shows a limit', { tail: NOTICE, late: '{"detail":"Too many requests"}' }],
+  ['429 asking to slow down', { body: '{"detail":{"message":"You\'ve reached your limit. Please slow down.","code":"too_many_requests"}}' }],
   ['429 too many requests', { body: '{"detail":"Too many requests"}' }],
   ['429 naming the throttle past the logged snippet', { body: `{"detail":"You've reached your usage limit. ${'x'.repeat(300)} Too many requests"}` }],
   ['429 with an empty body', { body: '' }],

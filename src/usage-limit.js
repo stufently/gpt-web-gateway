@@ -14,11 +14,13 @@ const { cooldownMs } = require('./chatgpt-tiers');
 const REASONING_MODES = new Set(['standard', 'extended', 'extra_high']);
 
 // The anti-abuse notices.
-const ABUSE_RE = /unusual activity|необычн\S* активност|too many requests|слишком много запросов|too (?:fast|quickly)|слишком (?:часто|быстро)|temporarily (?:limited|restricted|blocked)|suspicious|подозрительн|access to your (?:account|conversations)/i;
+const ABUSE_RE = /unusual activity|необычн\S* активност|too many requests|слишком много запросов|too (?:fast|quickly)|slow(?:ing)? down|помедленн|слишком (?:часто|быстро)|temporarily (?:limited|restricted|blocked)|suspicious|подозрительн|access to your (?:account|conversations)/i;
 // How often one may ask. Like the notices, wins over everything below, a machine code included.
 const FREQUENCY_RE = /\brequests?\b|запрос|rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])/i;
 // The pace alone, for page text: there "request" is an ordinary word.
 const PACE_RE = /rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])/i;
+// Beside a quota code "requests" may just be the unit of the allowance; a pace in it still counts.
+const REQUEST_PACE_RE = /\brequests? an? (?:second|minute|hour)\b/i;
 const isThrottle = (text) => ABUSE_RE.test(text) || FREQUENCY_RE.test(text);
 // Another feature's limit.
 const OTHER_FEATURE_RE = /\b(?:image|images|picture|file|files|upload|uploads|attachment|attachments|voice|video|memory|storage|project|projects|deep research|agent|length|context|character|characters)\b|изображени|картин|файл|вложени|голос|памят/i;
@@ -32,8 +34,9 @@ const USAGE_LIMIT_PATTERNS = [
 // On an image turn "you've reached your limit" is most likely the image allowance, which IS a
 // global stop. Only a notice that names usage or a reasoning mode counts there.
 const NAMES_REASONING_RE = /\busage (?:limit|cap)\b|\b(?:thinking|reasoning|medium|extra.?high|high)\b|лимит\S* использования|размышлен|рассужден/i;
-// Machine-readable code of a 429 body.
-const USAGE_CODE_RE = /"code"\s*:\s*"(?:model_cap_exceeded|usage_limit_reached|usage_limit_exceeded)"/i;
+// Machine-readable codes of a 429 body. Any other code is not a usage limit, whatever the wording.
+const CODE_RE = /"code"\s*:\s*"([^"]+)"/gi;
+const USAGE_CODES = new Set(['model_cap_exceeded', 'usage_limit_reached', 'usage_limit_exceeded']);
 
 const flat = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
 
@@ -54,11 +57,13 @@ const NOTICE_MAX_CHARS = 300;
 
 function detectUsageLimit(pageText, mode, { prompt = '', seen = '', image = false, cut = false } = {}) {
   if (!REASONING_MODES.has(mode)) return null;
-  const lines = (s) => String(s || '').split('\n').map(flat).filter(Boolean);
+  // Lines end where the composer ends them (promptLines), a bare CR included.
+  const split = (s) => String(s || '').split(/\r\n?|\n/);
+  const lines = (s) => split(s).map(flat).filter(Boolean);
   // Whole lines: a prompt that merely quotes the notice must not hide a real one.
   const known = new Set([...lines(prompt), ...lines(seen)]);
   // The first line of a tail cut by length may be the end of a longer one, e.g. of the prompt.
-  const [first, ...rest] = String(pageText || '').split('\n');
+  const [first, ...rest] = split(pageText);
   const piece = cut ? flat(first) : '';
   const quoted = piece && [...known].some((line) => line.endsWith(piece));
   const whole = lines(cut ? rest.join('\n') : pageText).filter((line) => !known.has(line));
@@ -79,8 +84,10 @@ function detectUsageLimitBody(body, { pro = false } = {}) {
   const text = flat(String(body || '')
     .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
     .replace(/\\[nrt]/g, ' '));
-  if (!text || isThrottle(text)) return null;
-  if (USAGE_CODE_RE.test(text)) return { text };
+  if (!text || ABUSE_RE.test(text) || PACE_RE.test(text) || REQUEST_PACE_RE.test(text)) return null;
+  const codes = [...text.matchAll(CODE_RE)].map((m) => m[1].toLowerCase());
+  if (codes.length) return codes.every((code) => USAGE_CODES.has(code)) ? { text } : null;
+  if (isThrottle(text)) return null;
   // Judge the message only: the envelope's keys are not ChatGPT's wording.
   const message = (text.match(/"(?:message|detail)"\s*:\s*"((?:[^"\\]|\\.)*)/) || [])[1];
   const said = message || (text.startsWith('{') || text.startsWith('<') ? '' : text);
