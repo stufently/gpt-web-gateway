@@ -39,7 +39,9 @@ test('other limits, throttles and plain prose are not a reasoning limit', () => 
     'You have reached the end of the chapter on speed limits', '']) {
     assert.equal(detectUsageLimit(text, 'extended'), null, text);
   }
-  assert.equal(detectUsageLimit(`${NOTICE}\n${UNUSUAL}`, 'extended'), null, 'the throttle outranks the limit');
+  for (const near of [UNUSUAL, THROTTLE, "You're making requests too quickly"]) {
+    assert.equal(detectUsageLimit(`${NOTICE}\n${near}`, 'extended'), null, 'the throttle outranks the limit');
+  }
 });
 
 test('prompt echo and notices from before the turn are subtracted as whole lines', () => {
@@ -53,6 +55,7 @@ test('the first line of a cut tail may be the end of a prompt line and is not a 
   const prompt = `Translate this: ${NOTICE}`;
   assert.equal(detectUsageLimit(`${NOTICE}\nThinking`, 'extended', { prompt, cut: true }), null);
   assert.ok(detectUsageLimit(`rest of a line\n${NOTICE}`, 'extended', { prompt, cut: true }));
+  assert.ok(detectUsageLimit(`\n${NOTICE}`, 'extended', { cut: true }), 'only the cut fragment is skipped');
 });
 
 test('an image turn needs a notice that names usage or reasoning', () => {
@@ -67,6 +70,7 @@ test('a 429 body is a usage limit only when it says so', () => {
   for (const body of ['', null, '{"detail":"Too many requests"}', `{"detail":"${UNUSUAL}"}`, '<html>limit reached</html>', '{"detail":"Rate limit reached"}',
     '{"detail":{"message":"Too many requests","code":"model_cap_exceeded"}}', '{"code":"usage_limit_reached","detail":"Unusual activity"}',
     '{"code":"usage_limit_reached","detail":"Слишком много запросов"}', '{"code":"usage_limit_reached","detail":"You are going too fast"}',
+    '{"code":"usage_limit_reached","detail":"Unusual\\nactivity coming from your system"}', '{"code":"usage_limit_reached","detail":"Unusual\\u0020activity"}',
     '{"detail":"You have reached your request limit of 10 requests every minute"}', '{"detail":"You have reached your limit of 5 messages every 10 minutes"}',
     '{"detail":"You have reached your Pro limit"}']) {
     assert.equal(detectUsageLimitBody(body), null, String(body));
@@ -124,6 +128,8 @@ test('a disabled menu item that names the limit fails instead of sending on anot
   });
   await assert.rejects(run('extended', 'High — limit reached, resets in 3 hours'), (e) => e.code === 'reasoning_limit'
     && e.thinkingMode === 'extended' && e.resetsAt > Date.now() && /not sent/.test(e.message));
+  reasoningLimits._reset();
+  await assert.rejects(run('extended', 'You have reached your request limit'), (e) => e.code === 'reasoning_limit');
   // Known by now: refused even though the pill already shows the mode, and as the last hop too.
   await assert.rejects(run('extended', '', {}, 'high'), (e) => e.code === 'reasoning_limit');
   await assert.rejects(run('extra_high', 'x', { TIER_FALLBACK_EXTRA_HIGH: 'extended' }, 'high'), (e) =>

@@ -13,8 +13,11 @@ const { cooldownMs } = require('./chatgpt-tiers');
 
 const REASONING_MODES = new Set(['standard', 'extended', 'extra_high']);
 
-// How often one may ask, or an abuse notice. Wins over everything below, a machine code included.
-const THROTTLE_RE = /unusual activity|необычн\S* активност|\brequests?\b|запрос|too (?:fast|quickly)|слишком (?:часто|быстро)|rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])|temporarily (?:limited|restricted|blocked)|suspicious|подозрительн|access to your (?:account|conversations)/i;
+// The anti-abuse notices.
+const ABUSE_RE = /unusual activity|необычн\S* активност|too many requests|слишком много запросов|too (?:fast|quickly)|слишком (?:часто|быстро)|temporarily (?:limited|restricted|blocked)|suspicious|подозрительн|access to your (?:account|conversations)/i;
+// How often one may ask. Like the notices, wins over everything below, a machine code included.
+const FREQUENCY_RE = /\brequests?\b|запрос|rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])/i;
+const isThrottle = (text) => ABUSE_RE.test(text) || FREQUENCY_RE.test(text);
 // Another feature's limit.
 const OTHER_FEATURE_RE = /\b(?:image|images|picture|file|files|upload|uploads|attachment|attachments|voice|video|memory|storage|project|projects|deep research|agent|length|context|character|characters)\b|изображени|картин|файл|вложени|голос|памят/i;
 
@@ -34,7 +37,7 @@ const flat = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/\s+/g, ' 
 
 function isUsageLimitText(text, { image = false, pro = false } = {}) {
   const line = flat(text);
-  if (!line || THROTTLE_RE.test(line) || OTHER_FEATURE_RE.test(line)) return false;
+  if (!line || isThrottle(line) || OTHER_FEATURE_RE.test(line)) return false;
   // The Pro notice belongs to detectTierLimit, except in the 429 body of a Pro turn.
   if (!pro && /\bpro\b/i.test(line)) return false;
   if (image && !NAMES_REASONING_RE.test(line)) return false;
@@ -54,10 +57,10 @@ function detectUsageLimit(pageText, mode, { prompt = '', seen = '', image = fals
   const known = new Set([...lines(prompt), ...lines(seen)]);
   // A throttle notice anywhere in the new text outranks a limit line next to it.
   const fresh = lines(pageText).filter((line) => !known.has(line));
-  if (fresh.some((line) => /unusual activity|необычн\S* активност|too many requests|слишком много запросов/i.test(line))) return null;
+  if (fresh.some((line) => ABUSE_RE.test(line))) return null;
   // The first line of a tail cut by length may be the end of a longer one, e.g. of the prompt.
-  const first = cut ? lines(pageText)[0] : null;
-  const hit = fresh.find((line) => line !== first && line.length <= NOTICE_MAX_CHARS
+  const whole = cut ? lines(String(pageText).split('\n').slice(1).join('\n')).filter((line) => !known.has(line)) : fresh;
+  const hit = whole.find((line) => line.length <= NOTICE_MAX_CHARS
     && NOTICE_START_RE.test(line) && isUsageLimitText(line, { image }));
   return hit ? { mode, text: hit } : null;
 }
@@ -65,8 +68,11 @@ function detectUsageLimit(pageText, mode, { prompt = '', seen = '', image = fals
 // The WHOLE body of a refused conversation POST (HTTP 429): a throttle named at its end counts.
 // Empty or unread body → null.
 function detectUsageLimitBody(body, { pro = false } = {}) {
-  const text = flat(body);
-  if (!text || THROTTLE_RE.test(text)) return null;
+  // JSON escapes are decoded first: a throttle with an escaped line break in it is still one.
+  const text = flat(String(body || '')
+    .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\[nrt]/g, ' '));
+  if (!text || isThrottle(text)) return null;
   if (USAGE_CODE_RE.test(text)) return { text };
   // Judge the message only: the envelope's keys are not ChatGPT's wording.
   const message = (text.match(/"(?:message|detail)"\s*:\s*"((?:[^"\\]|\\.)*)/) || [])[1];

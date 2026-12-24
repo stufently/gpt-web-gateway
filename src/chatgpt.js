@@ -4203,7 +4203,7 @@ async function applyLevel(p, targetLevel) {
 // page.evaluate over ChatGPT's own markup.
 // Narrower than LIMIT_HINT_RE: "upgrade" / "unavailable" describe the plan, not a used-up limit.
 function menuReportsLimit(itemText) {
-  return isUsageLimitText(itemText) || /\blimit reached\b|\bresets?\b|лимит[^.\n]{0,40}(?:исчерпан|достигнут)/i.test(itemText || '');
+  return isUsageLimitText(itemText) || /\blimit reached\b|\b(?:reached|hit|used up|exceeded)\b[^.\n]{0,60}\blimit\b|\bresets?\b|лимит[^.\n]{0,40}(?:исчерпан|достигнут)/i.test(itemText || '');
 }
 
 async function setThinkingMode(p, modeOrEnabled, deps = {}) {
