@@ -45,16 +45,18 @@ test('gate fails when one mutant survives even if another is killed', async t =>
   });
 });
 
-for (const [kind, to] of [
+// Only the hanging mutant gets a short limit: a loaded CI host may need over a second just to
+// start node for the clean run or the syntax check.
+for (const [kind, to, targetTimeout] of [
   ['survivor', "'good' /* equivalent */"],
   ['syntax error', "'unterminated"],
   ['load error', "require('./missing')"],
   ['runtime error mentioning AssertionError', "(() => { throw new Error('AssertionError'); })()"],
-  ['timeout after a passing assertion', "'good'; setInterval(() => {}, 1000)"],
+  ['timeout after a passing assertion', "'good'; setInterval(() => {}, 1000)", 1000],
 ]) {
   test(`gate rejects a ${kind} and restores bytes`, async t => {
     await sandbox(t, async ({ root, mutation }) => {
-      assert.equal(await runGate(root, [{ ...mutation, to }], { timeout: 1000 }), false);
+      assert.equal(await runGate(root, [{ ...mutation, to }], { timeout: 10000, targetTimeout }), false);
     });
   });
 }
