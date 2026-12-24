@@ -13,8 +13,10 @@ const { cooldownMs } = require('./chatgpt-tiers');
 
 const REASONING_MODES = new Set(['standard', 'extended', 'extra_high']);
 
-// A throttle or another feature's limit. Wins over everything below.
-const NOT_USAGE_RE = /unusual activity|необычн\S* активност|too many requests|слишком много запросов|too (?:fast|quickly)|rate.?limit|\bper (?:second|minute|hour)\b|temporarily (?:limited|restricted|blocked)|suspicious|access to your (?:account|conversations)|\b(?:image|images|picture|file|files|upload|uploads|attachment|attachments|voice|video|memory|storage|project|projects|deep research|agent|length|context|character|characters)\b|изображени|картин|файл|вложени|голос|памят/i;
+// How often one may ask, or an abuse notice. Wins over everything below, a machine code included.
+const THROTTLE_RE = /unusual activity|необычн\S* активност|\brequests?\b|запрос|too (?:fast|quickly)|слишком (?:часто|быстро)|rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])|temporarily (?:limited|restricted|blocked)|suspicious|подозрительн|access to your (?:account|conversations)/i;
+// Another feature's limit.
+const OTHER_FEATURE_RE = /\b(?:image|images|picture|file|files|upload|uploads|attachment|attachments|voice|video|memory|storage|project|projects|deep research|agent|length|context|character|characters)\b|изображени|картин|файл|вложени|голос|памят/i;
 
 const USAGE_LIMIT_PATTERNS = [
   /\byou(?:'ve| have)? (?:reached|hit|used up|exceeded) (?:all )?(?:of )?(?:your|the|our)\b[^.\n]{0,60}\b(?:limit|cap|quota|allowance)\b/i,
@@ -30,11 +32,11 @@ const USAGE_CODE_RE = /"code"\s*:\s*"(?:model_cap_exceeded|usage_limit_reached|u
 
 const flat = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
 
-function isUsageLimitText(text, { image = false } = {}) {
+function isUsageLimitText(text, { image = false, pro = false } = {}) {
   const line = flat(text);
-  if (!line || NOT_USAGE_RE.test(line)) return false;
-  // The Pro notice belongs to detectTierLimit.
-  if (/\bpro\b/i.test(line)) return false;
+  if (!line || THROTTLE_RE.test(line) || OTHER_FEATURE_RE.test(line)) return false;
+  // The Pro notice belongs to detectTierLimit, except in the 429 body of a Pro turn.
+  if (!pro && /\bpro\b/i.test(line)) return false;
   if (image && !NAMES_REASONING_RE.test(line)) return false;
   return USAGE_LIMIT_PATTERNS.some((rx) => rx.test(line));
 }
@@ -45,7 +47,7 @@ function isUsageLimitText(text, { image = false } = {}) {
 const NOTICE_START_RE = /^(?:you(?:'ve| have)? |usage |вы |лимит)/i;
 const NOTICE_MAX_CHARS = 300;
 
-function detectUsageLimit(pageText, mode, { prompt = '', seen = '', image = false } = {}) {
+function detectUsageLimit(pageText, mode, { prompt = '', seen = '', image = false, cut = false } = {}) {
   if (!REASONING_MODES.has(mode)) return null;
   const lines = (s) => String(s || '').split('\n').map(flat).filter(Boolean);
   // Whole lines: a prompt that merely quotes the notice must not hide a real one.
@@ -53,20 +55,23 @@ function detectUsageLimit(pageText, mode, { prompt = '', seen = '', image = fals
   // A throttle notice anywhere in the new text outranks a limit line next to it.
   const fresh = lines(pageText).filter((line) => !known.has(line));
   if (fresh.some((line) => /unusual activity|необычн\S* активност|too many requests|слишком много запросов/i.test(line))) return null;
-  const hit = fresh.find((line) => line.length <= NOTICE_MAX_CHARS
+  // The first line of a tail cut by length may be the end of a longer one, e.g. of the prompt.
+  const first = cut ? lines(pageText)[0] : null;
+  const hit = fresh.find((line) => line !== first && line.length <= NOTICE_MAX_CHARS
     && NOTICE_START_RE.test(line) && isUsageLimitText(line, { image }));
   return hit ? { mode, text: hit } : null;
 }
 
-// Body of a refused conversation POST (HTTP 429). Empty or unread body → null.
-function detectUsageLimitBody(snippet) {
-  const text = flat(snippet);
-  if (!text) return null;
-  if (USAGE_CODE_RE.test(text) && !/unusual activity|too many requests/i.test(text)) return { text };
+// The WHOLE body of a refused conversation POST (HTTP 429): a throttle named at its end counts.
+// Empty or unread body → null.
+function detectUsageLimitBody(body, { pro = false } = {}) {
+  const text = flat(body);
+  if (!text || THROTTLE_RE.test(text)) return null;
+  if (USAGE_CODE_RE.test(text)) return { text };
   // Judge the message only: the envelope's keys are not ChatGPT's wording.
   const message = (text.match(/"(?:message|detail)"\s*:\s*"((?:[^"\\]|\\.)*)/) || [])[1];
   const said = message || (text.startsWith('{') || text.startsWith('<') ? '' : text);
-  return said && isUsageLimitText(said) && !NOT_USAGE_RE.test(text) ? { text: said } : null;
+  return said && isUsageLimitText(said, { pro }) && !OTHER_FEATURE_RE.test(text) ? { text: said } : null;
 }
 
 const MONTH_OR_DAY_RE = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|январ|феврал|март|апрел|\bма[яй]\b|июн|июл|август|сентябр|октябр|ноябр|декабр|понедельник|вторник|сред[уы]|четверг|пятниц|суббот|воскресень/i;

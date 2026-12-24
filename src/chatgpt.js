@@ -435,7 +435,12 @@ function onBackendResponse(slot, p, response) {
         } catch {} finally { clearTimeout(timer); }
         bodyRead(); // waiters resume after the snippet below is set
         if (p !== slot.page) return;
-        if (body !== null) failure.snippet = String(body).replace(/\s+/g, ' ').trim().slice(0, 300);
+        if (body !== null) {
+          const whole = String(body).replace(/\s+/g, ' ').trim();
+          failure.snippet = whole.slice(0, 300);
+          // Classified whole or not at all; a longer body is an HTML page, not a limit notice.
+          failure.body = whole.length <= 4000 ? whole : '';
+        }
         console.log(`[backend-read] slot=${slot.id} conversation POST status=${status} ct=${ct} body=${body === null ? '<unread>' : JSON.stringify(failure.snippet)}`);
         return;
       }
@@ -482,17 +487,17 @@ function throwBackendPostFailure(capture, onSubmitted = null) {
   // pre-submit retry when no user bubble appeared in the DOM.
   if (onSubmitted) onSubmitted();
   if (failure.status === 429) {
-    const usage = detectUsageLimitBody(failure.snippet);
     const mode = capture.thinkingMode;
+    const usage = detectUsageLimitBody(failure.body, { pro: mode === 'pro' });
     if (usage && mode === 'pro') {
       tierAvailability.noteUnavailable('pro', 'quota-banner', { stickyAfter: 1 });
       const limit = new Error('ChatGPT reported the pro tier limit for this account');
       limit.code = 'tier_limit';
-      limit.modelMessage = usage.text;
+      limit.modelMessage = usage.text.slice(0, 300);
       throw limit;
     }
-    // The whole snippet, not just the message: the reset may be a separate field.
-    if (usage && REASONING_MODES.has(mode)) throw reasoningLimitError(mode, reasoningLimits.note(mode, failure.snippet));
+    // The whole body, not just the message: the reset may be a separate field.
+    if (usage && REASONING_MODES.has(mode)) throw reasoningLimitError(mode, reasoningLimits.note(mode, failure.body));
   }
   const err = new Error(`ChatGPT conversation POST ${failure.status}${failure.status === 429 ? ' rate limit' : ''}: ${failure.snippet}`);
   err.code = failure.status === 429 ? 'rate_limit' : 'server_error';
@@ -2081,6 +2086,7 @@ async function waitAndExtractText(p, beforeState = { assistantCount: 0, lastAssi
         const usage = detectUsageLimit(state.bodyTail || '', options.thinkingMode, {
           prompt: options.prompt,
           seen: beforeState.bodyTail,
+          cut: (state.bodyTail || '').length >= 1000,
         });
         if (usage) {
           await saveDebugSnapshot(p, 'reasoning_limit').catch(() => {});
@@ -4267,9 +4273,9 @@ async function setThinkingMode(p, modeOrEnabled, deps = {}) {
     effectiveMode = mode;
     targetLevel = MODE_TO_LEVEL[mode];
 
-    // The last hop of a chain (e.g. Pro → Extra High) may be the mode known to be used up — even
-    // when the pill already shows it, which it keeps doing after the allowance runs out.
-    const hopLimit = i === attempts.length - 1 ? reasoningLimits.active(mode) : null;
+    // Any hop (e.g. Pro → Extra High) may be a mode known to be used up — even when the pill
+    // already shows it, which it keeps doing after the allowance runs out.
+    const hopLimit = reasoningLimits.active(mode);
     if (hopLimit) throw reasoningLimitError(mode, hopLimit, { sent: false });
 
     // Two slider positions can share an effort word ("6.2 Sol Medium" / "6.3 Astra Medium"),

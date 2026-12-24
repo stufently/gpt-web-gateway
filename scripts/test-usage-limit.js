@@ -49,6 +49,12 @@ test('prompt echo and notices from before the turn are subtracted as whole lines
   assert.ok(detectUsageLimit(`${UNUSUAL}\n${NOTICE}`, 'extended', { prompt: UNUSUAL }), 'a quoted throttle is not a throttle');
 });
 
+test('the first line of a cut tail may be the end of a prompt line and is not a notice', () => {
+  const prompt = `Translate this: ${NOTICE}`;
+  assert.equal(detectUsageLimit(`${NOTICE}\nThinking`, 'extended', { prompt, cut: true }), null);
+  assert.ok(detectUsageLimit(`rest of a line\n${NOTICE}`, 'extended', { prompt, cut: true }));
+});
+
 test('an image turn needs a notice that names usage or reasoning', () => {
   assert.equal(detectUsageLimit("You've reached your limit", 'extended', { image: true }), null);
   assert.ok(detectUsageLimit(NOTICE, 'extended', { image: true }));
@@ -59,9 +65,18 @@ test('a 429 body is a usage limit only when it says so', () => {
   assert.ok(detectUsageLimitBody(cap));
   assert.ok(detectUsageLimitBody('{"detail":"You\'ve hit your limit. Please try again later."}'));
   for (const body of ['', null, '{"detail":"Too many requests"}', `{"detail":"${UNUSUAL}"}`, '<html>limit reached</html>', '{"detail":"Rate limit reached"}',
-    '{"detail":{"message":"Too many requests","code":"model_cap_exceeded"}}', '{"code":"usage_limit_reached","detail":"Unusual activity"}']) {
+    '{"detail":{"message":"Too many requests","code":"model_cap_exceeded"}}', '{"code":"usage_limit_reached","detail":"Unusual activity"}',
+    '{"code":"usage_limit_reached","detail":"Слишком много запросов"}', '{"code":"usage_limit_reached","detail":"You are going too fast"}',
+    '{"detail":"You have reached your request limit of 10 requests every minute"}', '{"detail":"You have reached your limit of 5 messages every 10 minutes"}',
+    '{"detail":"You have reached your Pro limit"}']) {
     assert.equal(detectUsageLimitBody(body), null, String(body));
   }
+});
+
+test('the 429 body of a Pro turn may name Pro', () => {
+  const body = '{"detail":"You have reached your Pro limit"}';
+  assert.deepEqual(detectUsageLimitBody(body, { pro: true }), { text: 'You have reached your Pro limit' });
+  assert.equal(detectUsageLimitBody('{"detail":"Too many requests, upgrade to Pro"}', { pro: true }), null);
 });
 
 test('the reset is parsed when stated and never guessed from a calendar date', () => {
@@ -113,6 +128,12 @@ test('a disabled menu item that names the limit fails instead of sending on anot
   await assert.rejects(run('extended', '', {}, 'high'), (e) => e.code === 'reasoning_limit');
   await assert.rejects(run('extra_high', 'x', { TIER_FALLBACK_EXTRA_HIGH: 'extended' }, 'high'), (e) =>
     e.code === 'reasoning_limit' && e.thinkingMode === 'extended');
+  // A middle hop as well: the chain does not send into it.
+  reasoningLimits._reset();
+  require('../src/chatgpt-tiers').tierAvailability._reset();
+  reasoningLimits.note('extra_high', NOTICE);
+  await assert.rejects(run('pro', 'x', { TIER_FALLBACK_PRO: 'extra_high', TIER_FALLBACK_EXTRA_HIGH: 'extended' }, 'veryhigh'), (e) =>
+    e.code === 'reasoning_limit' && e.thinkingMode === 'extra_high');
   reasoningLimits._reset();
   assert.equal((await run('extended', 'Upgrade to unlock')).verified, false, 'a plan restriction stays what it was');
 });
@@ -228,6 +249,7 @@ for (const [name, refusal] of [
   ['unusual activity', { tail: UNUSUAL }],
   ['unusual activity next to a limit', { tail: `${NOTICE}\n${UNUSUAL}` }],
   ['429 too many requests', { body: '{"detail":"Too many requests"}' }],
+  ['429 naming the throttle past the logged snippet', { body: `{"detail":"You've reached your usage limit. ${'x'.repeat(300)} Too many requests"}` }],
   ['429 with an empty body', { body: '' }],
   ['429 with an unreadable body', { body: '', text: async () => { throw new Error('gone'); } }],
 ]) {
