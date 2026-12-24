@@ -19,8 +19,6 @@ const ABUSE_RE = /unusual activity|необычн\S* активност|too many
 const FREQUENCY_RE = /\brequests?\b|запрос|rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])/i;
 // The pace alone, for page text: there "request" is an ordinary word.
 const PACE_RE = /rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])/i;
-// Beside a quota code "requests" may just be the unit of the allowance; a pace in it still counts.
-const REQUEST_PACE_RE = /\brequests? an? (?:second|minute|hour)\b/i;
 const isThrottle = (text) => ABUSE_RE.test(text) || FREQUENCY_RE.test(text);
 // Another feature's limit.
 const OTHER_FEATURE_RE = /\b(?:image|images|picture|file|files|upload|uploads|attachment|attachments|voice|video|memory|storage|project|projects|deep research|agent|length|context|character|characters)\b|изображени|картин|файл|вложени|голос|памят/i;
@@ -84,10 +82,10 @@ function detectUsageLimitBody(body, { pro = false } = {}) {
   const text = flat(String(body || '')
     .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
     .replace(/\\[nrt]/g, ' '));
-  if (!text || ABUSE_RE.test(text) || PACE_RE.test(text) || REQUEST_PACE_RE.test(text)) return null;
+  // "requests" counts as a throttle even beside a quota code: a needless pause is safer than a missed one.
+  if (!text || isThrottle(text)) return null;
   const codes = [...text.matchAll(CODE_RE)].map((m) => m[1].toLowerCase());
   if (codes.length) return codes.every((code) => USAGE_CODES.has(code)) ? { text } : null;
-  if (isThrottle(text)) return null;
   // Judge the message only: the envelope's keys are not ChatGPT's wording.
   const message = (text.match(/"(?:message|detail)"\s*:\s*"((?:[^"\\]|\\.)*)/) || [])[1];
   const said = message || (text.startsWith('{') || text.startsWith('<') ? '' : text);

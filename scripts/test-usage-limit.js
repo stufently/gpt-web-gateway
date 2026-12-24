@@ -93,8 +93,10 @@ test('a 429 body is a usage limit only when it says so', () => {
     '{"code":"some_new_code","detail":"You\'ve reached your limit."}', '{"code":"model_cap_exceeded","detail":"You\'ve reached your limit of 10 requests a minute"}']) {
     assert.equal(detectUsageLimitBody(body), null, String(body));
   }
-  // With ChatGPT's own quota code, "requests" is only the unit the allowance is counted in.
-  assert.ok(detectUsageLimitBody('{"detail":{"message":"You\'ve reached your weekly limit of 100 requests for Thinking.","code":"model_cap_exceeded"}}'));
+  // Beside a quota code too. Accepted: an allowance counted in requests arms the global cooldown.
+  for (const said of ['10 requests in 60 seconds', '10 requests/minute', '10 запросов за минуту', 'your weekly limit of 100 requests for Thinking']) {
+    assert.equal(detectUsageLimitBody(JSON.stringify({ detail: { message: `You've reached ${said}.`, code: 'model_cap_exceeded' } })), null, said);
+  }
 });
 
 test('an image turn reads the notice from the end of the page, not around the first "limit"', async () => {
