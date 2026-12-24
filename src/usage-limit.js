@@ -17,6 +17,8 @@ const REASONING_MODES = new Set(['standard', 'extended', 'extra_high']);
 const ABUSE_RE = /unusual activity|необычн\S* активност|too many requests|слишком много запросов|too (?:fast|quickly)|слишком (?:часто|быстро)|temporarily (?:limited|restricted|blocked)|suspicious|подозрительн|access to your (?:account|conversations)/i;
 // How often one may ask. Like the notices, wins over everything below, a machine code included.
 const FREQUENCY_RE = /\brequests?\b|запрос|rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])/i;
+// The pace alone, for the lines around a limit notice: there "request" is an ordinary word.
+const PACE_RE = /rate.?limit|\b(?:per|every|each) (?:\d+ )?(?:second|minute|hour)s?\b|в (?:секунду|минуту|час)(?![а-яё])/i;
 const isThrottle = (text) => ABUSE_RE.test(text) || FREQUENCY_RE.test(text);
 // Another feature's limit.
 const OTHER_FEATURE_RE = /\b(?:image|images|picture|file|files|upload|uploads|attachment|attachments|voice|video|memory|storage|project|projects|deep research|agent|length|context|character|characters)\b|изображени|картин|файл|вложени|голос|памят/i;
@@ -55,13 +57,19 @@ function detectUsageLimit(pageText, mode, { prompt = '', seen = '', image = fals
   const lines = (s) => String(s || '').split('\n').map(flat).filter(Boolean);
   // Whole lines: a prompt that merely quotes the notice must not hide a real one.
   const known = new Set([...lines(prompt), ...lines(seen)]);
-  // A throttle notice anywhere in the new text outranks a limit line next to it.
-  const fresh = lines(pageText).filter((line) => !known.has(line));
-  if (fresh.some((line) => ABUSE_RE.test(line))) return null;
   // The first line of a tail cut by length may be the end of a longer one, e.g. of the prompt.
-  const whole = cut ? lines(String(pageText).split('\n').slice(1).join('\n')).filter((line) => !known.has(line)) : fresh;
-  const hit = whole.find((line) => line.length <= NOTICE_MAX_CHARS
+  const [first, ...rest] = String(pageText || '').split('\n');
+  const piece = cut ? flat(first) : '';
+  const quoted = piece && [...known].some((line) => line.endsWith(piece));
+  const whole = lines(cut ? rest.join('\n') : pageText).filter((line) => !known.has(line));
+  // A throttle notice anywhere in the new text outranks a limit line next to it.
+  const fresh = piece && !quoted ? [piece, ...whole] : whole;
+  if (fresh.some((line) => ABUSE_RE.test(line))) return null;
+  const at = whole.findIndex((line) => line.length <= NOTICE_MAX_CHARS
     && NOTICE_START_RE.test(line) && isUsageLimitText(line, { image }));
+  const hit = whole[at];
+  // "You've reached your limit. / You can send 10 messages per minute." is a throttle too.
+  if (hit && [whole[at - 1], whole[at + 1]].some((line) => line && PACE_RE.test(line))) return null;
   return hit ? { mode, text: hit } : null;
 }
 

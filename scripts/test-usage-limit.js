@@ -42,6 +42,12 @@ test('other limits, throttles and plain prose are not a reasoning limit', () => 
   for (const near of [UNUSUAL, THROTTLE, "You're making requests too quickly"]) {
     assert.equal(detectUsageLimit(`${NOTICE}\n${near}`, 'extended'), null, 'the throttle outranks the limit');
   }
+  for (const pace of ['You can send 10 messages per minute.', 'Rate limit: 5 messages every 10 minutes', 'Не больше 10 сообщений в минуту']) {
+    assert.equal(detectUsageLimit(`You've reached your limit.\n${pace}`, 'extended'), null, pace);
+    assert.equal(detectUsageLimit(`${pace}\nYou've reached your limit.`, 'extended'), null, pace);
+  }
+  assert.ok(detectUsageLimit(`60 beats per minute\nThinking\n${NOTICE}`, 'extended'), 'prose elsewhere is not a throttle');
+  assert.ok(detectUsageLimit(`Analyzing the request\n${NOTICE}`, 'extended'), 'a request is not a pace');
 });
 
 test('prompt echo and notices from before the turn are subtracted as whole lines', () => {
@@ -56,6 +62,9 @@ test('the first line of a cut tail may be the end of a prompt line and is not a 
   assert.equal(detectUsageLimit(`${NOTICE}\nThinking`, 'extended', { prompt, cut: true }), null);
   assert.ok(detectUsageLimit(`rest of a line\n${NOTICE}`, 'extended', { prompt, cut: true }));
   assert.ok(detectUsageLimit(`\n${NOTICE}`, 'extended', { cut: true }), 'only the cut fragment is skipped');
+  const login = 'Explain this alert: suspicious login attempt';
+  assert.ok(detectUsageLimit(`suspicious login attempt\n${NOTICE}`, 'extended', { prompt: login, cut: true }), 'the end of the prompt is not a throttle');
+  assert.equal(detectUsageLimit(`${UNUSUAL}\n${NOTICE}`, 'extended', { prompt: login, cut: true }), null, 'a throttle first in the tail still counts');
 });
 
 test('an image turn needs a notice that names usage or reasoning', () => {
