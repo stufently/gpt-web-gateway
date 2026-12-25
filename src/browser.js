@@ -1,4 +1,4 @@
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -158,8 +158,9 @@ function copyProfileToTemp(userDataDir, profile) {
     fs.copyFileSync(localStateSrc, path.join(tmp, 'Local State'));
   }
 
-  // Copy the profile directory
-  execSync(`cp -R "${profileSrc}" "${profileDst}"`);
+  // Copy the profile directory. No shell: both paths come from env (CHROME_USER_DATA_DIR,
+  // CHROME_PROFILE), and quotes or `$()` in them must stay part of the file name.
+  execFileSync('cp', ['-R', '--', profileSrc, profileDst]);
 
   console.log('Profile copied.');
   return tmp;

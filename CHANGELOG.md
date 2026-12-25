@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- `BROWSER_MODE=chrome` copies the Chrome profile without a shell. A quote or `$()` in
+  `CHROME_USER_DATA_DIR` or `CHROME_PROFILE` used to be interpreted by `sh`.
+
 ## 2.19.0 — 2026-12-24
 
 ### Added
