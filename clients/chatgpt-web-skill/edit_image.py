@@ -40,6 +40,8 @@ def parse_args():
     p.add_argument('--aspect-ratio', dest='aspect_ratio', default=None)
     p.add_argument('--size', default=None)
     p.add_argument('--thinking', action='store_true')
+    p.add_argument('--thinking-mode', dest='thinking_mode', default=None,
+                   help='instant|standard|extra_high|pro; overrides --thinking')
     # DEPRECATED no-op (2026-07-10): GPT-5.6 auto-searches; API ignores web_search
     p.add_argument('--web-search', dest='web_search', action='store_true')
     p.add_argument('--refs', default='')
@@ -74,6 +76,8 @@ def derive_size(args):
 
 
 def thinking_mode_for(args):
+    if args.thinking_mode:
+        return args.thinking_mode
     if args.thinking:
         return 'standard'
     return 'instant'
@@ -139,7 +143,11 @@ def read_file_with_resize(path, max_long_edge=2048, size_threshold_bytes=6 * 102
     return data
 
 
-def http_post(url, body, content_type, credentials, timeout=600):
+# As in generate.sh: longer than the server's own budget, so its answer or error arrives.
+API_TIMEOUT_SEC = 1020
+
+
+def http_post(url, body, content_type, credentials, timeout=API_TIMEOUT_SEC):
     req = urllib.request.Request(
         url,
         data=body,
@@ -209,7 +217,7 @@ def main():
             'prompt': prompt,
             'n': args.n,
             'thinking_mode': thinking_mode_for(args),
-            'thinking': args.thinking,
+            'thinking': thinking_mode_for(args) != 'instant',
             'aspect_ratio': args.aspect_ratio or '',
             'size': size,
             'output_format': args.output_format or '',
@@ -217,7 +225,7 @@ def main():
         }
         body, ct = build_multipart(fields, refs)
         url = f'{api_url}/v1/images/generations'
-        code, raw = http_post(url, body, ct, credentials, timeout=600)
+        code, raw = http_post(url, body, ct, credentials)
         handle_response(code, raw, output, args, credentials, multi=True)
         return
 
@@ -238,7 +246,7 @@ def main():
         'prompt': prompt,
         'n': 1,
         'thinking_mode': thinking_mode_for(args),
-        'thinking': args.thinking,
+        'thinking': thinking_mode_for(args) != 'instant',
         'aspect_ratio': args.aspect_ratio or '',
         'size': size,
         'output_format': args.output_format or '',
@@ -246,7 +254,7 @@ def main():
     }
     body, ct = build_multipart(fields, files)
     url = f'{api_url}/v1/images/edits'
-    code, raw = http_post(url, body, ct, credentials, timeout=600)
+    code, raw = http_post(url, body, ct, credentials)
     handle_response(code, raw, output, args, credentials, multi=False)
 
 
@@ -284,6 +292,10 @@ def handle_response(code, raw, output, args, credentials, multi=False):
         else:
             print(f'RATE_LIMITED: {msg or "Server busy"}. kind={kind or "rate_limit"}', file=sys.stderr)
         sys.exit(2)
+
+    if code == 503 and kind == 'tier_limit':
+        print(f'TIER_LIMIT: {msg or "tier quota exhausted"}. Повторите — запрос уйдёт на fallback-тир.', file=sys.stderr)
+        sys.exit(1)
 
     if code == 503:
         print(f'LOGIN_FAILED: {msg or "ChatGPT Web auth failed"}. Требуется ручная проверка credentials.', file=sys.stderr)

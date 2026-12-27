@@ -1,5 +1,16 @@
 # Changelog
 
+## Clients — 2026-12-27
+
+The image scripts of `clients/chatgpt-web-skill`; the server is unchanged.
+
+- `generate.sh --pro` and `--extra-high` reach the server for `edit` and for `create --ref`.
+  They were dropped there, and the image was made in instant mode.
+- `generate.sh create` reports a file it could not write instead of printing `ok`, and keeps
+  the downloaded image.
+- `edit_image.py` waits 1020 s like `generate.sh`: 600 s was less than the server's own limit.
+- `edit_image.py` names an exhausted tier quota (`tier_limit`) instead of a login failure.
+
 ## 2.19.1 — 2026-12-25
 
 ### Security

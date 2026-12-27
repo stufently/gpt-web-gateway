@@ -43,6 +43,7 @@ Flags:
   --n N              Batch (create only, 1..10)
   --ratio W:H        Aspect ratio (16:9, 3:2, 9:16, 3:1, 1:3, ...)
   --thinking         Enable Image 2.0 thinking mode (default OFF — instant)
+  --extra-high, --pro  Top thinking tiers (plan-dependent, slow)
   --web-search       DEPRECATED no-op (auto-search)
   --ref FILE[,FILE]  Reference images (comma-separated)
   --quality Q        low|medium|high
@@ -244,7 +245,12 @@ download_to() {
             fi
             ;;
         *) cp "$tmp" "$out" ;;
-    esac
+    esac || {
+        # The caller runs this under `if !`, where `set -e` is off. The download is kept:
+        # the image has already cost a generation.
+        echo "ERROR: cannot write $out; the image is kept in $tmp" >&2
+        return 1
+    }
     rm -f "$tmp"
 }
 
@@ -272,7 +278,7 @@ if [ "$MODE" = "create" ]; then
         [ -n "$SIZE_HINT" ]  && PY_ARGS+=(--size "$SIZE_HINT")
         [ -n "$QUALITY" ]    && PY_ARGS+=(--quality "$QUALITY")
         [ -n "$FORMAT" ]     && PY_ARGS+=(--format "$FORMAT")
-        $THINKING            && PY_ARGS+=(--thinking)
+        PY_ARGS+=(--thinking-mode "$THINKING_MODE")
         $JSON_OUT            && PY_ARGS+=(--json)
         python3 "$SCRIPT_DIR/edit_image.py" "${PY_ARGS[@]}"
         exit $?
@@ -328,7 +334,7 @@ if [ "$MODE" = "edit" ]; then
     PY_ARGS=("$INPUT" "$PROMPT" "$OUTPUT")
     if [ -n "$RATIO" ]; then PY_ARGS+=(--aspect-ratio "$RATIO"); fi
     if [ -n "$SIZE_HINT" ]; then PY_ARGS+=(--size "$SIZE_HINT"); fi
-    if $THINKING; then PY_ARGS+=(--thinking); fi
+    PY_ARGS+=(--thinking-mode "$THINKING_MODE")
     if [ -n "$REFS" ]; then PY_ARGS+=(--refs "$REFS"); fi
     if [ -n "$FORMAT" ]; then PY_ARGS+=(--format "$FORMAT"); fi
     if [ -n "$QUALITY" ]; then PY_ARGS+=(--quality "$QUALITY"); fi
