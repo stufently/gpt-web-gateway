@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 2027-01-01
+## 2.19.2 — 2027-01-01
 
 - Update the transitive `glob` override to ^15.0.14 (locked at 15.0.20) to fix GHSA-ph72-6qx5-m2gq and GHSA-w4g8-mp59-hhc3.
 
